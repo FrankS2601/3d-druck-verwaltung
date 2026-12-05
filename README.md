@@ -72,7 +72,6 @@ die PCs fragen beim nächsten Start nach). Notlösung: neue Version entpacken un
 MIT-Lizenz – siehe [`LICENSE`](LICENSE). Verwendete Software anderer Hersteller und deren Lizenzen:
 [`DRITTANBIETER.md`](DRITTANBIETER.md).
 
-Der Programmcode wurde mit Unterstützung von KI (Claude von Anthropic) erstellt.
 
 ## Ordner im Paket
 
