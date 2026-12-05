@@ -1,0 +1,14 @@
+# Eigene Daten niemals veröffentlichen
+*.db
+*.db-journal
+*.db-wal
+drucker.json
+verbindung.json
+update.json
+Rechnungsarchiv/
+Belege/
+Sicherungen/
+Testphase_*/
+*.pem
+*.key
+__pycache__/
