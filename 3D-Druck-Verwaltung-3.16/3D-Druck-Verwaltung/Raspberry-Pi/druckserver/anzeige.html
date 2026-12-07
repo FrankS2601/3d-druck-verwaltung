@@ -1,0 +1,491 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Statusanzeige</title>
+<!-- iPad/Android: „Zum Home-Bildschirm“ öffnet direkt diese Seite im Vollbild -->
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Druckstatus">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
+<meta name="theme-color" content="#0F1A1E">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="icon" href="/icon-192.png">
+<style>
+:root{--bg:#0F1A1E;--panel:#16252B;--panel2:#1C2F36;--line:#27404A;--fg:#E8F1F3;--muted:#8FA6AE;--teal:#3FB8AF;--ok:#4CC38A;--warn:#F2B84B;--bad:#F06A5B;--blue:#6AA9F0}
+[hidden]{display:none!important}
+*{box-sizing:border-box;-webkit-user-select:none;user-select:none;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--fg);font-family:"Inter","Noto Sans","DejaVu Sans",system-ui,sans-serif;overflow:hidden;cursor:none}
+body{display:flex;flex-direction:column}
+.num{font-variant-numeric:tabular-nums}
+header{display:flex;align-items:center;gap:16px;padding:12px 20px 8px}
+.marke{display:flex;align-items:center;gap:10px;min-width:0}
+.marke svg{flex:none}
+.marke b{font-size:19px;letter-spacing:.2px;white-space:nowrap}
+.marke small{display:block;color:var(--muted);font-size:13px;font-weight:400}
+.ampel{margin-left:auto;display:flex;align-items:center;gap:8px;font-size:15px;color:var(--muted);white-space:nowrap}
+.punkt{width:14px;height:14px;border-radius:50%;background:var(--ok);box-shadow:0 0 0 4px rgba(76,195,138,.18)}
+.punkt.warn{background:var(--warn);box-shadow:0 0 0 4px rgba(242,184,75,.2)}
+.punkt.bad{background:var(--bad);box-shadow:0 0 0 4px rgba(240,106,91,.2);animation:puls 1.6s infinite}
+@keyframes puls{50%{opacity:.45}}
+.uhr{text-align:right;line-height:1}
+.uhr .z{font-size:42px;font-weight:700;letter-spacing:-1px}
+.uhr .d{font-size:14px;color:var(--muted);margin-top:4px}
+#warn{margin:0 20px 8px;padding:10px 14px;border-radius:10px;background:rgba(240,106,91,.14);border:1px solid rgba(240,106,91,.45);color:#FFD6D0;font-size:15px;line-height:1.35}
+main{flex:1;min-height:0;padding:4px 20px 0;position:relative;overflow:hidden}
+.seite{position:absolute;inset:4px 20px 0;display:grid;gap:12px;grid-template-rows:auto auto minmax(0,1fr)}
+.seite[hidden]{display:none}
+#sys{grid-template-columns:repeat(4,minmax(0,1fr))}
+#ges{grid-template-columns:repeat(4,minmax(0,1fr))}
+#dru{grid-template-columns:repeat(2,minmax(0,1fr));grid-template-rows:none;grid-auto-rows:minmax(0,1fr);bottom:4px}
+#dru.n1{grid-template-columns:minmax(0,1fr)}
+#dru.n2{grid-template-columns:repeat(2,minmax(0,1fr))}
+.dk{display:flex;flex-direction:column;gap:8px;min-height:0;overflow:hidden}
+.dk .kopf{display:flex;align-items:center;gap:10px;min-width:0}
+.dk .kopf b{font-size:22px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.dk .pill{margin-left:auto;flex:none;font-size:14px;font-weight:700;padding:4px 10px;border-radius:999px;background:var(--panel2);color:var(--muted);white-space:nowrap}
+.dk.druckt .pill{background:rgba(63,184,175,.18);color:var(--teal)}
+.dk.fertig .pill{background:rgba(76,195,138,.18);color:var(--ok)}
+.dk.pause .pill{background:rgba(242,184,75,.18);color:var(--warn)}
+.dk.fehler .pill{background:rgba(240,106,91,.18);color:var(--bad)}
+.dk.aus{opacity:.6}
+.dk .gross{display:flex;align-items:baseline;gap:12px;flex-wrap:wrap}
+.dk .proz{font-size:44px;font-weight:800;line-height:1}
+.dk .rest{font-size:18px;color:var(--fg)}
+.dk .rest small{color:var(--muted);font-size:15px}
+.dk .fbalken{height:14px;border-radius:7px;background:var(--panel2);overflow:hidden}
+.dk .fbalken i{display:block;height:100%;background:var(--teal);border-radius:7px;transition:width .6s}
+.dk.fertig .fbalken i{background:var(--ok)} .dk.pause .fbalken i{background:var(--warn)} .dk.fehler .fbalken i{background:var(--bad)}
+.dk .zeile{font-size:15px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dk .zeile b{color:var(--fg);font-weight:600}
+.dk .meldung{font-size:15px;line-height:1.3}
+.dk.fertig .meldung{color:var(--ok)} .dk.fehler .meldung{color:#FFC9C2}
+.spulen{display:flex;gap:8px;flex-wrap:wrap;margin-top:auto}
+.spule{display:flex;align-items:center;gap:5px;font-size:13px;color:var(--muted);padding:3px 8px 3px 4px;border-radius:999px;border:1px solid var(--line)}
+.spule i{width:18px;height:18px;border-radius:50%;border:1px solid rgba(255,255,255,.35);flex:none}
+.spule.aktiv{border-color:var(--teal);color:var(--fg);box-shadow:0 0 0 1px var(--teal)}
+.spule.leer{opacity:.45}
+/* 3–4 Drucker oder kleiner Bildschirm: knapper */
+#dru.n3 .dk .zusatz,#dru.n4 .dk .zusatz{display:none}
+#dru.n3 .dk .proz,#dru.n4 .dk .proz{font-size:32px}
+#dru.n3 .dk .kopf b,#dru.n4 .dk .kopf b{font-size:18px}
+#info{margin:0 20px 8px;padding:10px 14px;border-radius:10px;background:rgba(76,195,138,.14);border:1px solid rgba(76,195,138,.45);color:#CFF3DF;font-size:15px}
+.kachel{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:12px 14px;min-width:0}
+.kachel h3{margin:0 0 6px;font-size:13px;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.6px}
+.kachel .w{font-size:30px;font-weight:700;line-height:1.1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.kachel .u{font-size:14px;color:var(--muted);margin-top:4px;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+.kachel.ok .w{color:var(--ok)} .kachel.warn .w{color:var(--warn)} .kachel.bad .w{color:var(--bad)}
+.breit2{grid-column:span 2} .breit4{grid-column:span 4;overflow:hidden;min-height:0}
+.balken{height:8px;border-radius:4px;background:var(--panel2);margin-top:8px;overflow:hidden}
+.balken i{display:block;height:100%;background:var(--teal);border-radius:4px}
+.liste{margin:0;padding:0;list-style:none;font-size:15px}
+.liste li{display:flex;gap:10px;padding:5px 0;border-top:1px solid var(--line);min-width:0}
+.liste li:first-child{border-top:0}
+.liste .t{color:var(--muted);flex:none;width:112px;white-space:nowrap}
+.liste .x{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.liste .r{flex:none;color:var(--warn)}
+.adr{font-size:19px;font-weight:600;line-height:1.5;word-break:break-all}
+.adr span{color:var(--muted);font-weight:400;font-size:14px;margin-right:6px}
+.diagramm{display:flex;align-items:flex-end;gap:10px;height:110px;margin-top:6px}
+.diagramm div{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;height:100%;min-width:0}
+.diagramm b{display:block;width:100%;max-width:46px;background:var(--teal);border-radius:6px 6px 2px 2px;min-height:2px}
+.diagramm div:last-child b{background:var(--blue)}
+.diagramm small{font-size:12px;color:var(--muted);margin-top:4px}
+.diagramm em{font-style:normal;font-size:11px;color:var(--muted);margin-bottom:3px;white-space:nowrap}
+nav{display:flex;gap:10px;padding:10px 20px 14px}
+nav button{flex:1;height:58px;border-radius:14px;border:1px solid var(--line);background:var(--panel);color:var(--fg);font:inherit;font-size:19px;font-weight:600;cursor:none}
+nav button[aria-pressed=true]{background:var(--teal);border-color:var(--teal);color:#062022}
+nav button.klein{flex:0 0 74px;font-size:15px;color:var(--muted)}
+#offline{position:fixed;inset:0;background:rgba(15,26,30,.94);display:grid;place-items:center;text-align:center;z-index:5}
+#offline b{display:block;font-size:30px;color:var(--bad);margin-bottom:10px}
+#offline span{color:var(--muted);font-size:17px}
+#dunkel{position:fixed;inset:0;background:#000;z-index:9}
+.leer{color:var(--muted);font-size:15px}
+@media (max-width:900px),(max-height:700px){
+  .uhr .z{font-size:34px}.kachel .w{font-size:24px}.kachel{padding:10px 12px}.seite{gap:9px}
+  .dk .proz{font-size:34px}.dk .kopf b{font-size:19px}.dk .rest{font-size:16px}.dk{gap:6px}
+  #dru.n3 .dk .proz,#dru.n4 .dk .proz{font-size:26px}#dru.n3 .dk .spulen,#dru.n4 .dk .spulen,#dru.n3 .dk .zeile,#dru.n4 .dk .zeile{display:none}
+  .diagramm{height:70px}nav button{height:48px;font-size:17px}.adr{font-size:16px;line-height:1.4}
+  header{padding:8px 20px 4px}.kachel h3{font-size:12px;margin-bottom:3px}.kachel .u{font-size:13px}.liste{font-size:14px}.liste li{padding:3px 0}
+  nav{padding:8px 20px 10px}.balken{margin-top:6px}
+}
+
+/* kleine Querformat-Bildschirme (z. B. 7 Zoll, 800×480): Hinweise einzeilig */
+@media (orientation:landscape) and (max-height:560px){
+  #warn,#info{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding:6px 12px;font-size:14px;margin-bottom:6px}
+}
+body.ges #info{display:none}
+/* iPad/PC (nicht am Pi): normaler Mauszeiger, Eingaben möglich */
+body.fern,body.fern nav button{cursor:auto}
+body.fern nav button.klein{flex-basis:104px;cursor:pointer}
+input{-webkit-user-select:text;user-select:text}
+#login{position:fixed;inset:0;background:var(--bg);display:grid;place-items:center;z-index:8;padding:20px;overflow:auto}
+#login form{width:min(380px,100%);display:flex;flex-direction:column;gap:12px}
+#login b{font-size:26px}
+#login p{margin:0 0 6px;color:var(--muted);font-size:16px;line-height:1.4}
+#login label{display:flex;flex-direction:column;gap:6px;font-size:15px;color:var(--muted)}
+#login input{height:50px;border-radius:12px;border:1px solid var(--line);background:var(--panel);color:var(--fg);font:inherit;font-size:18px;padding:0 14px}
+#login input:focus{outline:2px solid var(--teal);outline-offset:1px}
+#login button{height:54px;border-radius:12px;border:0;background:var(--teal);color:#062022;font:inherit;font-size:18px;font-weight:700;margin-top:4px;cursor:pointer}
+#login button:disabled{opacity:.6}
+#l_fehler{color:var(--bad);font-size:15px;min-height:1.2em}
+/* ---------- Hochformat ---------- */
+@media (orientation:portrait){
+  header{display:grid;grid-template-columns:minmax(0,1fr) auto;grid-template-areas:"marke uhr" "ampel uhr";row-gap:4px;column-gap:10px}
+  .marke{grid-area:marke}.uhr{grid-area:uhr;align-self:center}
+  .ampel{grid-area:ampel;margin-left:0}
+  .marke b{font-size:17px}
+  .uhr .d{max-width:150px;margin-left:auto}
+  #sys,#ges{grid-template-columns:repeat(2,minmax(0,1fr));grid-template-rows:auto auto auto auto minmax(0,1fr)}
+  #dru.n2,#dru.n3,#dru.n4{grid-template-columns:minmax(0,1fr)}
+  #dru.n3 .dk .spulen,#dru.n4 .dk .spulen{display:none}
+  .breit2,.breit4{grid-column:span 2}
+  .kachel .w{font-size:26px}
+}
+@media (orientation:portrait) and (min-height:1000px){
+  header{padding:18px 24px 10px}.marke b{font-size:22px}.marke small{font-size:15px}
+  .uhr .z{font-size:52px}.uhr .d{font-size:16px;max-width:none}.ampel{font-size:17px}
+  main{padding:6px 24px 0}.seite{inset:6px 24px 0;gap:14px}
+  .kachel{padding:16px 18px}.kachel h3{font-size:15px}.kachel .w{font-size:38px}.kachel .u{font-size:16px}
+  .liste{font-size:17px}.liste li{padding:7px 0}.liste .t{width:130px}
+  .adr{font-size:21px}.diagramm{height:150px}
+  nav{padding:12px 24px 18px}nav button{height:70px;font-size:22px}
+}
+</style>
+</head>
+<body>
+<header>
+  <div class="marke">
+    <svg width="38" height="38" viewBox="0 0 40 40" aria-hidden="true"><rect width="40" height="40" rx="10" fill="#1F4E5A"/><rect x="9" y="25" width="22" height="4" rx="2" fill="#3FB8AF"/><rect x="11" y="19" width="18" height="4" rx="2" fill="#F2B84B"/><rect x="13" y="13" width="14" height="4" rx="2" fill="#F06A5B"/><path d="M17 6h6l-3 5z" fill="#E8F1F3"/></svg>
+    <div><b>3D-Druck-Verwaltung</b><small id="unter"></small></div>
+  </div>
+  <div class="ampel"><span class="punkt" id="punkt"></span><span id="ampeltext">wird geladen …</span></div>
+  <div class="uhr"><div class="z num" id="zeit">--:--</div><div class="d" id="datum"></div></div>
+</header>
+<div id="warn" hidden></div>
+<div id="info" hidden></div>
+<main>
+  <section class="seite" id="sys">
+    <div class="kachel" id="k_server"><h3>Server</h3><div class="w">läuft</div><div class="u" id="srv_u"></div></div>
+    <div class="kachel" id="k_sich"><h3>OneDrive-Sicherung</h3><div class="w" id="sich_w">–</div><div class="u" id="sich_u"></div></div>
+    <div class="kachel" id="k_temp"><h3>Temperatur</h3><div class="w num" id="temp_w">–</div><div class="u" id="temp_u"></div></div>
+    <div class="kachel" id="k_strom"><h3>Stromversorgung</h3><div class="w" id="strom_w">–</div><div class="u" id="strom_u"></div></div>
+    <div class="kachel breit2" id="k_adr"><h3>Adressen für PC und iPad</h3><div class="adr" id="adr"></div></div>
+    <div class="kachel" id="k_speicher"><h3>Speicher frei</h3><div class="w num" id="sp_w">–</div><div class="balken"><i id="sp_b"></i></div><div class="u" id="sp_u"></div></div>
+    <div class="kachel" id="k_ram"><h3>Arbeitsspeicher</h3><div class="w num" id="ram_w">–</div><div class="balken"><i id="ram_b"></i></div><div class="u" id="ram_u"></div></div>
+    <div class="kachel breit4" id="k_akt"><h3>Letzte Aktivität</h3><ul class="liste" id="akt"></ul></div>
+  </section>
+  <section class="seite" id="dru" hidden></section>
+  <section class="seite" id="ges" hidden>
+    <div class="kachel" id="g_offen"><h3>Offene Rechnungen</h3><div class="w num" id="g_offen_w">–</div><div class="u" id="g_offen_u"></div></div>
+    <div class="kachel" id="g_ueber"><h3>Überfällig</h3><div class="w num" id="g_ueber_w">–</div><div class="u" id="g_ueber_u"></div></div>
+    <div class="kachel" id="g_monat"><h3 id="g_monat_h">Eingang Monat</h3><div class="w num" id="g_monat_w">–</div><div class="u" id="g_monat_u"></div></div>
+    <div class="kachel" id="g_jahr"><h3 id="g_jahr_h">Eingang Jahr</h3><div class="w num" id="g_jahr_w">–</div><div class="u" id="g_jahr_u"></div></div>
+    <div class="kachel breit2"><h3>Zahlungseingänge – letzte 6 Monate</h3><div class="diagramm" id="verlauf"></div></div>
+    <div class="kachel" id="g_ang"><h3>Offene Angebote</h3><div class="w num" id="g_ang_w">–</div><div class="u" id="g_ang_u"></div></div>
+    <div class="kachel" id="g_todo"><h3>Zu erledigen</h3><div class="w num" id="g_todo_w">–</div><div class="u" id="g_todo_u"></div></div>
+    <div class="kachel breit4"><h3>Material unter Mindestbestand</h3><ul class="liste" id="mat"></ul></div>
+  </section>
+</main>
+<nav>
+  <button id="b_sys" aria-pressed="true">System</button>
+  <button id="b_dru" aria-pressed="false" hidden>Drucker</button>
+  <button id="b_ges" aria-pressed="false">Geschäft</button>
+  <button class="klein" id="b_aus" title="Bildschirm aus">Aus</button>
+</nav>
+<div id="offline" hidden><div><b>Server antwortet nicht</b><span id="off_u">Neuer Versuch alle 15 Sekunden …</span></div></div>
+<div id="dunkel" hidden></div>
+<div id="login" hidden>
+  <form id="lf" autocomplete="on">
+    <b>Statusanzeige</b>
+    <p>Bitte mit deinem Konto der 3D-Druck-Verwaltung anmelden (wie in der Web-App).</p>
+    <label>Benutzername<input id="l_un" name="username" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" required></label>
+    <label>Passwort<input id="l_pw" name="password" type="password" autocomplete="current-password" required></label>
+    <div id="l_fehler" role="alert"></div>
+    <button type="submit" id="l_ok">Anmelden</button>
+  </form>
+</div>
+<script>
+const $ = s => document.querySelector(s);
+const EUR = new Intl.NumberFormat("de-DE", { style: "currency", currency: "EUR" });
+const EUR0 = new Intl.NumberFormat("de-DE", { style: "currency", currency: "EUR", maximumFractionDigits: 0 });
+const euro = n => EUR.format(Math.round((Number(n) || 0) * 100) / 100 || 0);
+const euroKurz = n => Math.abs(n) >= 10000 ? EUR0.format(n) : euro(n);
+const zahl = (n, s = 0) => (Number(n) || 0).toLocaleString("de-DE", { minimumFractionDigits: s, maximumFractionDigits: s });
+const txt = (sel, t) => { $(sel).textContent = t ?? ""; };
+const klasse = (sel, k) => { const el = $(sel); el.classList.remove("ok", "warn", "bad"); if (k) el.classList.add(k); };
+function dauer(s) {
+  if (s == null) return "–";
+  const t = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60);
+  return t ? `${t} Tag${t > 1 ? "e" : ""} ${h} Std.` : h ? `${h} Std. ${m} Min.` : `${m} Min.`;
+}
+const zeitDe = iso => { const d = new Date(iso); return isNaN(d) ? "" : d.toLocaleDateString("de-DE", { day: "2-digit", month: "2-digit" }) + " " + d.toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" }); };
+
+/* Läuft die Seite am Bildschirm des Pi oder auf iPad/PC im Heimnetz? */
+const AM_PI = ["127.0.0.1", "localhost", "[::1]", "::1"].includes(location.hostname);
+if (!AM_PI) document.body.classList.add("fern");
+
+/* Uhr */
+function uhr() {
+  const d = new Date();
+  txt("#zeit", d.toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" }));
+  txt("#datum", d.toLocaleDateString("de-DE", { weekday: "long", day: "numeric", month: "long", year: "numeric" }));
+}
+uhr(); setInterval(uhr, 1000);
+
+/* Seiten umschalten */
+let seite = "sys", zurueck = null, angetippt = 0, druckLaeuft = false, hatDrucker = false;
+// Startseite: läuft ein Druck, die Drucker-Seite – sonst der Systemstatus
+const startseite = () => (druckLaeuft && hatDrucker ? "dru" : "sys");
+function zeige(s, vonHand) {
+  seite = s;
+  for (const [id, b] of [["sys", "#b_sys"], ["dru", "#b_dru"], ["ges", "#b_ges"]]) { $("#" + id).hidden = s !== id; $(b).setAttribute("aria-pressed", s === id); }
+  document.body.classList.toggle("ges", s === "ges");
+  requestAnimationFrame(kuerzen);
+  clearTimeout(zurueck);
+  if (vonHand) angetippt = Date.now();
+  // nach 2 Minuten zurück zur Startseite (Geschäftszahlen nicht dauerhaft offen stehen lassen)
+  if (s !== startseite()) zurueck = setTimeout(() => zeige(startseite()), 120000);
+}
+$("#b_sys").onclick = () => zeige("sys", true);
+$("#b_dru").onclick = () => zeige("dru", true);
+$("#b_ges").onclick = () => zeige("ges", true);
+/* „Aus“: Bildschirm sofort schwarz; Antippen weckt. (Das echte Abschalten übernimmt der Pi nach 10 Minuten ohne Berührung.) */
+if (AM_PI) {
+  $("#b_aus").onclick = e => { e.stopPropagation(); $("#dunkel").hidden = false; };
+  $("#dunkel").addEventListener("pointerdown", e => { e.preventDefault(); $("#dunkel").hidden = true; });
+  document.addEventListener("contextmenu", e => e.preventDefault());
+} else {
+  // iPad/PC: statt „Aus“ ein Knopf zurück zur Web-App
+  $("#b_aus").textContent = "Web-App"; $("#b_aus").title = "Zur Web-App";
+  $("#b_aus").onclick = () => { location.href = "/"; };
+}
+
+/* iPad: Bildschirm nicht sperren, solange die Statusanzeige vorne offen ist (geht nur über HTTPS) */
+let sperre = null;
+async function wachHalten() {
+  if (AM_PI || sperre || document.hidden || !("wakeLock" in navigator)) return;
+  try { sperre = await navigator.wakeLock.request("screen"); sperre.addEventListener("release", () => { sperre = null; }); } catch { sperre = null; }
+}
+document.addEventListener("pointerdown", wachHalten);
+
+/* Anmeldung (nur iPad/PC) */
+function zeigeLogin(text) {
+  const l = $("#login");
+  if (l.hidden) { l.hidden = false; $("#l_pw").value = ""; setTimeout(() => ($("#l_un").value ? $("#l_pw") : $("#l_un")).focus(), 50); }
+  txt("#l_fehler", text || "");
+  setPunkt("warn", "nicht angemeldet");
+}
+$("#lf").addEventListener("submit", async e => {
+  e.preventDefault();
+  const knopf = $("#l_ok"); knopf.disabled = true; txt("#l_fehler", "");
+  try {
+    const r = await fetch("/api/login", { method: "POST", headers: { "Content-Type": "application/json" },
+                                          body: JSON.stringify({ benutzer: $("#l_un").value.trim(), passwort: $("#l_pw").value }) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) { txt("#l_fehler", j.fehler || "Anmeldung fehlgeschlagen."); $("#l_pw").select(); return; }
+    $("#l_pw").value = ""; $("#login").hidden = true;
+    await laden(); wachHalten();
+  } catch { txt("#l_fehler", "Der Server ist nicht erreichbar."); }
+  finally { knopf.disabled = false; }
+});
+
+/* Daten */
+let letzterErfolg = Date.now();
+async function laden() {
+  try {
+    const r = await fetch("/api/anzeige", { cache: "no-store", credentials: "same-origin" });
+    if (r.status === 401 && !AM_PI) { letzterErfolg = Date.now(); $("#offline").hidden = true; return zeigeLogin(); }
+    if (!r.ok) throw new Error(r.status);
+    zeichne(await r.json());
+    letzterErfolg = Date.now(); $("#offline").hidden = true; $("#login").hidden = true;
+    wachHalten();
+  } catch (e) {
+    if (Date.now() - letzterErfolg > 40000) {
+      $("#offline").hidden = false;
+      txt("#off_u", "Letzte Verbindung: " + new Date(letzterErfolg).toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" }) + " – neuer Versuch alle 15 Sekunden …");
+    }
+    setPunkt("bad", "Server antwortet nicht");
+  }
+}
+function setPunkt(k, t) { const p = $("#punkt"); p.className = "punkt" + (k === "ok" ? "" : " " + k); txt("#ampeltext", t); }
+
+function zeichne(d) {
+  const ansicht = d.ansicht || { am_pi: true, geschaeft: true };
+  txt("#unter", (ansicht.am_pi || !ansicht.benutzer ? [d.inhaber, d.name, "Version " + d.version] : [d.inhaber, "angemeldet: " + ansicht.benutzer]).filter(Boolean).join(" · "));
+  // Geschäftszahlen gibt es nur für den Inhaber
+  $("#b_ges").hidden = !d.geschaeft;
+  if (!d.geschaeft && seite === "ges") zeige(startseite());
+  $("#k_akt").hidden = !("aktivitaet" in d);
+  // Warnungen
+  const w = [...(d.warnungen || [])];
+  if (d.unterspannung) w.push("Unterspannung! Bitte das offizielle Netzteil (5,1 V / 3 A) verwenden.");
+  if (d.temperatur != null && d.temperatur >= 80) w.push(`Der Pi ist sehr heiß (${zahl(d.temperatur, 1)} °C) – Lüftung/Gehäuse prüfen.`);
+  (d.drucker || []).forEach(p => {
+    if (p.status === "FAILED") w.push(`${p.name}: Druck abgebrochen.`);
+    else if (p.fehlercodes?.length) w.push(`${p.name}: Der Drucker meldet einen Fehler (${p.fehlercodes[0]}) – Details am Drucker bzw. in Bambu Handy.`);
+    else if (p.status === "PAUSE") w.push(`${p.name}: Druck pausiert.`);
+  });
+  zeichneDrucker(d.drucker || []);
+  $("#warn").hidden = !w.length; $("#warn").textContent = w.join("  ·  ");
+  if (!zeichne.einmal) { zeichne.einmal = true; if (startseite() !== seite) zeige(startseite()); }
+  setPunkt(w.length ? (d.unterspannung || (d.sicherung && d.sicherung.ok === false) ? "bad" : "warn") : "ok",
+           w.length ? `${w.length} Hinweis${w.length > 1 ? "e" : ""}` : "Alles in Ordnung");
+
+  // System
+  txt("#srv_u", `seit ${dauer(d.laufzeit_server_s)} · Pi seit ${dauer(d.laufzeit_system_s)}`);
+  klasse("#k_server", "ok");
+  const s = d.sicherung;
+  if (!s) { txt("#sich_w", "fehlt"); txt("#sich_u", "noch nicht eingerichtet"); klasse("#k_sich", "warn"); }
+  else if (!s.ok) { txt("#sich_w", "Fehler"); txt("#sich_u", s.zeit || ""); klasse("#k_sich", "bad"); }
+  else { txt("#sich_w", (s.alter_stunden ?? 0) > 36 ? "veraltet" : "OK"); txt("#sich_u", s.zeit ? "zuletzt " + s.zeit : ""); klasse("#k_sich", (s.alter_stunden ?? 0) > 36 ? "warn" : "ok"); }
+  if (d.temperatur == null) { txt("#temp_w", "–"); txt("#temp_u", ""); klasse("#k_temp", ""); }
+  else { txt("#temp_w", zahl(d.temperatur, 1) + " °C"); txt("#temp_u", d.gedrosselt ? "wird gedrosselt" : d.last != null ? "Last " + zahl(d.last, 2) : "");
+         klasse("#k_temp", d.temperatur >= 80 ? "bad" : d.temperatur >= 70 ? "warn" : "ok"); }
+  if (d.unterspannung == null) { txt("#strom_w", "–"); txt("#strom_u", "nicht messbar"); klasse("#k_strom", ""); }
+  else if (d.unterspannung) { txt("#strom_w", "zu schwach"); txt("#strom_u", "Unterspannung jetzt"); klasse("#k_strom", "bad"); }
+  else if (d.unterspannung_seit_start) { txt("#strom_w", "OK"); txt("#strom_u", "kurz Unterspannung seit Start"); klasse("#k_strom", "warn"); }
+  else { txt("#strom_w", "OK"); txt("#strom_u", "keine Unterspannung"); klasse("#k_strom", "ok"); }
+  const adr = $("#adr"); adr.textContent = "";
+  const ip = (d.ips || [])[0];
+  const zeile = (label, wert) => { const div = document.createElement("div"); const sp = document.createElement("span"); sp.textContent = label; div.append(sp, wert); adr.append(div); };
+  if (d.ports.https) zeile("iPad:", `https://${ip || d.name + ".local"}:${d.ports.https}`);
+  else zeile("iPad:", `http://${ip || d.name + ".local"}:${d.ports.http}`);
+  zeile("PC:", ip ? `${ip}  oder  ${d.name}.local` : `${d.name}.local`);
+  const proz = d.speicher_gesamt_gb ? Math.round(100 * (1 - d.speicher_frei_gb / d.speicher_gesamt_gb)) : 0;
+  txt("#sp_w", zahl(d.speicher_frei_gb, 1) + " GB"); txt("#sp_u", `von ${zahl(d.speicher_gesamt_gb, 0)} GB · ${proz} % belegt`);
+  $("#sp_b").style.width = proz + "%"; klasse("#k_speicher", d.speicher_frei_gb < 1 ? "bad" : d.speicher_frei_gb < 5 ? "warn" : "ok");
+  if (d.ram_belegt_prozent == null) { txt("#ram_w", "–"); $("#ram_b").style.width = "0"; }
+  else { txt("#ram_w", d.ram_belegt_prozent + " %"); $("#ram_b").style.width = d.ram_belegt_prozent + "%"; txt("#ram_u", "belegt"); }
+  klasse("#k_ram", d.ram_belegt_prozent >= 90 ? "warn" : "");
+  const akt = $("#akt"); akt.textContent = "";
+  if (!d.aktivitaet?.length) { const li = document.createElement("li"); li.className = "leer"; li.textContent = "Noch keine Einträge."; akt.append(li); }
+  (d.aktivitaet || []).slice(0, 5).forEach(a => {
+    const li = document.createElement("li");
+    const t = document.createElement("span"); t.className = "t num"; t.textContent = zeitDe(a.zeit);
+    const x = document.createElement("span"); x.className = "x"; x.textContent = `${a.wer ? a.wer + ": " : ""}${a.aktion}`;
+    li.append(t, x); akt.append(li);
+  });
+  if (d.fehlversuche_24h) {
+    const li = document.createElement("li");
+    const t = document.createElement("span"); t.className = "t"; t.textContent = "24 Std.";
+    const x = document.createElement("span"); x.className = "x r"; x.textContent = `${d.fehlversuche_24h} fehlgeschlagene Anmeldung(en)`;
+    li.append(t, x); akt.prepend(li);
+  }
+
+  // Geschäft (nur Summen, keine Namen)
+  const g = d.geschaeft;
+  if (!g) { requestAnimationFrame(kuerzen); return; }
+  txt("#g_offen_w", euroKurz(g.offen)); txt("#g_offen_u", `${g.offen_anzahl} Rechnung${g.offen_anzahl === 1 ? "" : "en"}`);
+  klasse("#g_offen", "");
+  txt("#g_ueber_w", g.ueberfaellig ? euroKurz(g.ueberfaellig_betrag) : "keine"); txt("#g_ueber_u", g.ueberfaellig ? `${g.ueberfaellig} Rechnung${g.ueberfaellig === 1 ? "" : "en"} – mahnen?` : "alles im Rahmen");
+  klasse("#g_ueber", g.ueberfaellig ? "bad" : "ok");
+  txt("#g_monat_h", "Eingang " + g.monat); txt("#g_monat_w", euroKurz(g.eingang_monat)); txt("#g_monat_u", `Ausgaben ${euro(g.ausgaben_monat)}`);
+  txt("#g_jahr_h", "Eingang " + g.jahr); txt("#g_jahr_w", euroKurz(g.eingang_jahr)); txt("#g_jahr_u", `Ausgaben ${euroKurz(g.ausgaben_jahr)} · Saldo ${euroKurz(g.eingang_jahr - g.ausgaben_jahr)}`);
+  txt("#g_ang_w", String(g.angebote_offen)); txt("#g_ang_u", g.angebote_offen ? "über " + euro(g.angebote_summe) : "keine offenen");
+  const todo = g.entwuerfe + g.ohne_beleg;
+  txt("#g_todo_w", todo ? String(todo) : "nichts");
+  txt("#g_todo_u", [g.entwuerfe && `${g.entwuerfe} ${g.entwuerfe === 1 ? "Entwurf" : "Entwürfe"}`, g.ohne_beleg && `${g.ohne_beleg} ohne Beleg`].filter(Boolean).join(" · ") || "alles erledigt");
+  klasse("#g_todo", todo ? "warn" : "ok");
+  const v = $("#verlauf"); v.textContent = "";
+  const max = Math.max(1, ...g.verlauf.map(x => x.betrag));
+  g.verlauf.forEach(x => {
+    const div = document.createElement("div");
+    const em = document.createElement("em"); em.className = "num"; em.textContent = x.betrag ? EUR0.format(x.betrag) : "";
+    const b = document.createElement("b"); b.style.height = Math.round(100 * x.betrag / max) + "%";
+    const sm = document.createElement("small"); sm.textContent = x.monat;
+    div.append(em, b, sm); v.append(div);
+  });
+  const mat = $("#mat"); mat.textContent = "";
+  if (!d.material_knapp.length) { const li = document.createElement("li"); li.className = "leer"; li.textContent = d.material_anzahl ? "Alle Materialien ausreichend vorrätig." : "Noch kein Material angelegt."; mat.append(li); }
+  d.material_knapp.slice(0, 4).forEach(m => {
+    const li = document.createElement("li");
+    const x = document.createElement("span"); x.className = "x"; x.textContent = m.name;
+    const r = document.createElement("span"); r.className = "r num"; r.textContent = `noch ${zahl(m.rest_g)} g – nachbestellen`;
+    li.append(x, r); mat.append(li);
+  });
+  if (d.material_knapp.length > 4) { const li = document.createElement("li"); li.className = "leer"; li.textContent = `… und ${d.material_knapp.length - 4} weitere`; mat.append(li); }
+  requestAnimationFrame(kuerzen);
+}
+/* Listen nur so lang zeigen, wie ganze Zeilen in die Kachel passen (wichtig bei kleinen Bildschirmen) */
+function kuerzen() {
+  document.querySelectorAll(".seite:not([hidden]) .liste").forEach(ul => {
+    const k = ul.closest(".kachel"); if (!k) return;
+    [...ul.children].forEach(li => li.style.display = "");
+    const unten = k.getBoundingClientRect().bottom - 8;
+    [...ul.children].forEach(li => { if (li.getBoundingClientRect().bottom > unten) li.style.display = "none"; });
+  });
+}
+addEventListener("resize", kuerzen);
+/* Drucker */
+function zeichneDrucker(liste) {
+  hatDrucker = liste.length > 0;
+  $("#b_dru").hidden = !hatDrucker;
+  const vorher = druckLaeuft;
+  druckLaeuft = liste.some(p => ["RUNNING", "PREPARE", "PAUSE"].includes(p.status));
+  // Druck gestartet -> Drucker-Seite zeigen (außer jemand hat gerade etwas angetippt)
+  if (druckLaeuft && !vorher && seite !== "dru" && Date.now() - angetippt > 120000) zeige("dru");
+  if (!hatDrucker && seite === "dru") zeige("sys");
+  // fertig gewordene Drucke (letzte 30 Minuten) als grüner Hinweis
+  const fertig = liste.filter(p => p.status === "FINISH" && p.fertig_seit && Date.now() / 1000 - p.fertig_seit < 1800);
+  $("#info").hidden = !fertig.length;
+  const uhr = p => new Date(p.fertig_seit * 1000).toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" });
+  $("#info").textContent = fertig.length === 1
+    ? `${fertig[0].name}: Druck fertig um ${uhr(fertig[0])}${fertig[0].datei ? " (" + fertig[0].datei + ")" : ""} – Druckplatte abnehmen.`
+    : `Fertig: ${fertig.map(p => `${p.name} (${uhr(p)})`).join(", ")} – Druckplatten abnehmen.`;
+  const box = $("#dru");
+  box.className = "seite n" + Math.min(4, Math.max(1, liste.length));
+  box.textContent = "";
+  liste.forEach(p => {
+    const k = document.createElement("div");
+    const art = !p.verbunden ? "aus" : p.status === "RUNNING" || p.status === "PREPARE" ? "druckt" : p.status === "FINISH" ? "fertig"
+      : p.status === "PAUSE" ? "pause" : p.status === "FAILED" || p.fehlercodes?.length ? "fehler" : "bereit";
+    k.className = "kachel dk " + art;
+    const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+    const kopf = el("div", "kopf"); kopf.append(el("b", null, p.name), el("span", "pill", !p.verbunden && p.fehler ? (p.fehler.includes("Code") || p.fehler.includes("Zugangscode") ? "Zugangscode falsch" : "aus") : p.status_text));
+    k.append(kopf);
+    if (!p.verbunden) {
+      k.append(el("div", "meldung", p.fehler && !p.fehler.includes("erreichbar") ? p.fehler : "Drucker ist aus oder nicht im Netzwerk."));
+      box.append(k); return;
+    }
+    if (["RUNNING", "PREPARE", "PAUSE", "FINISH", "FAILED"].includes(p.status)) {
+      const gross = el("div", "gross");
+      gross.append(el("span", "proz num", (p.prozent != null ? zahl(p.prozent) : "–") + " %"));
+      const rest = el("span", "rest num");
+      if (p.status === "FINISH") rest.textContent = "fertig";
+      else if (p.rest_min != null) {
+        const ende = new Date(Date.now() + p.rest_min * 60000);
+        rest.textContent = p.rest_min < 1 ? "gleich fertig " : `noch ${p.rest_min >= 60 ? Math.floor(p.rest_min / 60) + " Std. " : ""}${p.rest_min % 60} Min. `;
+        rest.append(el("small", null, `· fertig um ${ende.toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" })}`));
+      }
+      gross.append(rest); k.append(gross);
+      const fb = el("div", "fbalken"); const fi = el("i"); fi.style.width = Math.max(0, Math.min(100, p.prozent || 0)) + "%"; fb.append(fi); k.append(fb);
+      const z1 = el("div", "zeile"); z1.textContent = (p.datei || "") + (p.schichten ? `  ·  Schicht ${p.schicht}/${p.schichten}` : ""); k.append(z1);
+    } else {
+      k.append(el("div", "meldung", "Bereit – kein Druck aktiv."));
+    }
+    const z2 = el("div", "zeile zusatz num");
+    z2.textContent = `Düse ${p.duese != null ? Math.round(p.duese) : "–"}/${p.duese_ziel != null ? Math.round(p.duese_ziel) : "–"} °C  ·  Bett ${p.bett != null ? Math.round(p.bett) : "–"}/${p.bett_ziel != null ? Math.round(p.bett_ziel) : "–"} °C`;
+    k.append(z2);
+    if (p.fehlercodes?.length) k.append(el("div", "meldung", `Fehler am Drucker: ${p.fehlercodes.join(", ")}`));
+    if (p.faecher?.length) {
+      const sp = el("div", "spulen");
+      p.faecher.forEach(f => {
+        const s = el("span", "spule" + (f.aktiv ? " aktiv" : "") + (f.leer ? " leer" : ""));
+        const i = el("i"); i.style.background = f.leer ? "transparent" : (/^#[0-9A-Fa-f]{6}$/.test(f.farbe) ? f.farbe : "#888");
+        s.append(i, document.createTextNode(f.leer ? "leer" : `${f.extern ? "Ext. " : ""}${f.material}${f.rest != null ? " " + f.rest + " %" : ""}`));
+        sp.append(s);
+      });
+      k.append(sp);
+    }
+    box.append(k);
+  });
+}
+laden();
+// alle 15 Sekunden neu laden – auf dem iPad nur, solange die Seite vorne ist
+setInterval(() => { if (AM_PI || !document.hidden) laden(); }, 15000);
+document.addEventListener("visibilitychange", () => { if (!document.hidden && !AM_PI) { laden(); wachHalten(); } });
+</script>
+</body>
+</html>
