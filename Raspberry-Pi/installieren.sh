@@ -27,7 +27,7 @@ schritt "1/5 Pakete installieren (dauert beim ersten Mal ein paar Minuten)"
 # DV_UNBEAUFSICHTIGT=1: Aufruf durch das Selbst-Update (ohne Bildschirm, ohne Rückfragen)
 UNBEAUFSICHTIGT="${DV_UNBEAUFSICHTIGT:-}"
 apt-get update -qq || echo "Hinweis: Paketliste nicht aktualisiert (kein Internet?) – vorhandene Pakete werden verwendet."
-DEBIAN_FRONTEND=noninteractive apt-get install -y -qq python3 python3-reportlab fonts-liberation sqlite3 avahi-daemon \
+DEBIAN_FRONTEND=noninteractive apt-get install -y -qq python3 python3-reportlab fonts-liberation sqlite3 avahi-daemon poppler-utils \
     openssl unattended-upgrades curl unzip >/dev/null
 # rclone direkt vom Hersteller: die Version aus Raspberry Pi OS (1.60) kann bei OneDrive nicht mehr hochladen
 rclone_aktuell() {

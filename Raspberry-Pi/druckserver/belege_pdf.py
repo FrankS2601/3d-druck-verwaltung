@@ -106,6 +106,112 @@ def _girocode_block(text, betrag, nr, breite, P, grau, fett):
     return t
 
 
+AUSSCHNITT_BOX = {"auto": (0, 0, 1, 1), "ganz": (0, 0, 1, 1), "oben": (0, 0, 1, .5), "unten": (0, .5, 1, 1), "ol": (0, 0, .5, .5),
+                  "or": (.5, 0, 1, .5), "ul": (0, .5, .5, 1), "ur": (.5, .5, 1, 1)}
+
+
+def etikett_bild(pfad, ausschnitt="auto"):
+    """Paketschein des Paketdienstes (PDF: erste Seite, oder PNG/JPG) als Bild, auf den gewählten Ausschnitt
+    zugeschnitten und mit weißen Rändern entfernt. Gibt (Bild, mm je Pixel oder None) zurück –
+    None heißt: echte Größe unbekannt (Foto/Bildschirmfoto), dann wird auf die Etikett-Hälfte eingepasst."""
+    import shutil
+    import subprocess
+    import tempfile
+    from PIL import Image, ImageOps
+    pfad = Path(pfad)
+    if pfad.suffix.lower() == ".pdf" and not shutil.which("pdftoppm"):
+        # Windows (ohne Raspberry Pi): pdftoppm gibt es dort nicht – stattdessen pypdfium2 (kommt mit dem Setup)
+        try:
+            import pypdfium2 as pdfium
+        except ImportError:
+            raise ValueError("Zum Einlesen von PDF-Paketscheinen fehlt ein Hilfsprogramm. Raspberry Pi: "
+                             "sudo apt install poppler-utils – Windows: Setup.bat noch einmal ausführen.")
+        try:
+            dok = pdfium.PdfDocument(str(pfad))
+            bild = dok[0].render(scale=300 / 72).to_pil()
+            dok.close()
+        except Exception:
+            raise ValueError("Die PDF-Datei ließ sich nicht lesen. Ist es wirklich der Paketschein als PDF?")
+        mm_px = 25.4 / 300
+    elif pfad.suffix.lower() == ".pdf":
+        with tempfile.TemporaryDirectory() as t:
+            r = subprocess.run(["pdftoppm", "-r", "300", "-f", "1", "-l", "1", "-png", "-singlefile", str(pfad), f"{t}/s"],
+                               capture_output=True, timeout=90)
+            if r.returncode or not Path(f"{t}/s.png").exists():
+                raise ValueError("Die PDF-Datei ließ sich nicht lesen. Ist es wirklich der Paketschein als PDF?")
+            bild = Image.open(f"{t}/s.png")
+            bild.load()
+        mm_px = 25.4 / 300
+    else:
+        bild = Image.open(pfad)
+        bild.load()
+        bild = ImageOps.exif_transpose(bild)
+        dpi = (bild.info.get("dpi") or (0, 0))[0]
+        mm_px = 25.4 / dpi if dpi and 150 <= dpi <= 1200 else None
+    bild = bild.convert("RGB")
+    b, h = bild.size
+    x0, y0, x1, y1 = AUSSCHNITT_BOX.get(ausschnitt, AUSSCHNITT_BOX["auto"])
+    bild = bild.crop((int(x0 * b), int(y0 * h), int(x1 * b), int(y1 * h)))
+    # Weiße Ränder abschneiden (bis auf 0,5 mm)
+    maske = bild.convert("L").point(lambda v: 255 if v < 215 else 0)
+    if ausschnitt == "auto":
+        # Nur den obersten Block nehmen: Paketscheine stehen oben, darunter folgen nach einer Lücke Quittung,
+        # Hinweise oder Werbung. Dünne Linien (Schnittlinien) zählen nicht als Inhalt.
+        zeilen = list(maske.resize((1, maske.height), Image.BOX).getdata())
+        laeufe, start = [], None
+        for i, v in enumerate(zeilen + [0]):
+            if v and start is None:
+                start = i
+            elif not v and start is not None:
+                laeufe.append([start, i])
+                start = None
+        px_mm = 1 / (mm_px or 0.25)
+        laeufe = [l for l in laeufe if l[1] - l[0] >= 1.2 * px_mm]
+        if laeufe:
+            block = laeufe[0][:]
+            for l in laeufe[1:]:
+                if l[0] - block[1] >= 6 * px_mm:
+                    break
+                block[1] = l[1]
+            maske = maske.crop((0, block[0], maske.width, block[1]))
+            bild = bild.crop((0, block[0], bild.width, block[1]))
+    bb = maske.getbbox()
+    if not bb:
+        raise ValueError("In diesem Ausschnitt ist nichts zu sehen – bitte einen anderen Ausschnitt wählen.")
+    rand = int(0.5 / (mm_px or 0.1))
+    bild = bild.crop((max(0, bb[0] - rand), max(0, bb[1] - rand), min(bild.width, bb[2] + rand), min(bild.height, bb[3] + rand)))
+    return bild, mm_px
+
+
+def _etikett_setzen(c, bild, mm_px, x0, y0, breite, hoehe):
+    """Bild in den Bereich (x0, y0, breite, hoehe) setzen: in Originalgröße, wenn es passt (sonst gedreht),
+    sonst so wenig wie möglich verkleinert. Gibt den Maßstab zurück (1.0 = Originalgröße)."""
+    from reportlab.lib.units import mm
+    from reportlab.lib.utils import ImageReader
+    if mm_px:
+        bw, bh = bild.width * mm_px * mm, bild.height * mm_px * mm
+    else:                                   # Größe unbekannt: einpassen
+        bw, bh = bild.width, bild.height
+    f_gerade = min(breite / bw, hoehe / bh)
+    f_gedreht = min(breite / bh, hoehe / bw)
+    drehen = f_gedreht > f_gerade * 1.02 and not (mm_px and f_gerade >= 1)
+    f = f_gedreht if drehen else f_gerade
+    if mm_px:
+        f = min(1.0, f)                     # nie vergrößern – der Strichcode soll seine Originalgröße behalten
+    dw, dh = bw * f, bh * f
+    belegt_b, belegt_h = (dh, dw) if drehen else (dw, dh)
+    xa, ya = x0 + (breite - belegt_b) / 2, y0 + (hoehe - belegt_h) / 2
+    c.saveState()
+    if drehen:
+        c.translate(xa + belegt_b, ya)
+        c.rotate(90)
+    else:
+        c.translate(xa, ya)
+    c.drawImage(ImageReader(bild), 0, 0, width=dw, height=dh)
+    c.restoreState()
+    return f if mm_px else None
+
+
 def erzeuge_versandetikett(db, rid, ordner) -> Path:
     """A4-Blatt: eine Hälfte Adressetikett (Absender, Empfänger, Platz fürs Porto),
     die andere Hälfte Versandbeleg zum Abheften (Positionen, Gewicht, Felder für Sendungsnummer usw.)."""
@@ -138,47 +244,67 @@ def erzeuge_versandetikett(db, rid, ordner) -> Path:
     datei = Path(ordner) / f"Versand_{re.sub(r'[^A-Za-z0-9_-]', '_', r['nr'])}.pdf"
     c = canvas.Canvas(str(datei), pagesize=A4)
     c.setTitle(f"Versandetikett Rechnung {r['nr']}")
+    st = db.sendung(rid) if hasattr(db, "sendung") else None
+    st = st or {}
+    dienst = st.get("dienst") or ""
+    etikett = kern.versand_ordner() / st["etikett_datei"] if st.get("etikett_datei") else None
+    if etikett and not etikett.exists():
+        etikett = None
+    massstab = None
 
     # ---------- Etikett ----------
+    if etikett:
+        # Paketschein des Paketdienstes (eingelesen) statt eigener Adresse
+        bild, mm_px = etikett_bild(etikett, st.get("ausschnitt") or "auto")
+        # zum Blattrand 4 mm (Druckerrand), zur Schnittlinie nur 1 mm – so passt ein A6-Schein fast in Originalgröße
+        unten_r, oben_r = (1 * mm, 4 * mm) if etikett_oben else (4 * mm, 1 * mm)
+        massstab = _etikett_setzen(c, bild, mm_px, 4 * mm, y_et + unten_r, W - 8 * mm, halb - unten_r - oben_r)
     oben = y_et + halb - rand
     absender = [v for v in [e.get("firma"), e.get("inhaber") if e.get("inhaber") != e.get("firma") else "",
                             e.get("strasse"), e.get("plz_ort")] if v]
     x_abs = rand
-    logo = logo_pfad(d.get("logo"))
+    logo = logo_pfad(d.get("logo")) if not etikett else None
     if logo:
         bild = ImageReader(str(logo))
         bw, bh = bild.getSize()
         h_logo = 14 * mm
         c.drawImage(bild, rand, oben - h_logo, width=h_logo * bw / bh, height=h_logo, mask="auto")
         x_abs = rand + h_logo * bw / bh + 4 * mm
-    setzen(P("Absender", s=7, textColor=GRAU), x_abs, oben, 90 * mm)
-    setzen(P("<br/>".join(x(v) for v in absender), s=9), x_abs, oben - 3.5 * mm, 90 * mm)
+    if not etikett:
+        setzen(P("Absender", s=7, textColor=GRAU), x_abs, oben, 90 * mm)
+        setzen(P("<br/>".join(x(v) for v in absender), s=9), x_abs, oben - 3.5 * mm, 90 * mm)
 
-    # Feld fürs Porto (Internetmarke, Briefmarke, Paketmarke)
-    pb, ph = 62 * mm, 40 * mm
-    c.setStrokeColor(LINIE); c.setDash(3, 2); c.setLineWidth(0.6)
-    c.rect(W - rand - pb, oben - ph, pb, ph)
-    c.setDash()
-    c.setFont(N, 8); c.setFillColor(GRAU)
-    c.drawCentredString(W - rand - pb / 2, oben - ph / 2 - 1.5 * mm, "Porto / Internetmarke")
-    c.setFillColor(colors.black)
+        # Feld fürs Porto (Internetmarke, Briefmarke, Paketmarke) – beschriftet je Paketdienst
+        pb, ph = 62 * mm, 40 * mm
+        c.setStrokeColor(LINIE); c.setDash(3, 2); c.setLineWidth(0.6)
+        c.rect(W - rand - pb, oben - ph, pb, ph)
+        c.setDash()
+        c.setFont(N, 8); c.setFillColor(GRAU)
+        if dienst in kern.VERSANDDIENSTE:
+            c.drawCentredString(W - rand - pb / 2, oben - ph / 2 + 1 * mm, kern.VERSANDDIENSTE[dienst]["aufkleben"])
+            c.drawCentredString(W - rand - pb / 2, oben - ph / 2 - 3 * mm, "hier aufkleben")
+        else:
+            c.drawCentredString(W - rand - pb / 2, oben - ph / 2 - 1.5 * mm, "Porto / Internetmarke")
+        c.setFillColor(colors.black)
 
     # Empfänger groß
     empf = [k["name"], k["ansprechpartner"] if (k["ansprechpartner"] or "").strip() and k["ansprechpartner"] != k["name"] else "",
             k["strasse"], f"{k['plz'] or ''} {k['ort'] or ''}".strip()]
-    empf = [z for z in empf if (z or "").strip()]
+    empf = [z for z in empf if (z or "").strip()] if not etikett else []
     x_empf = 55 * mm
     y = y_et + halb * 0.62
-    c.setFont(N, 8); c.setFillColor(GRAU); c.drawString(x_empf, y + 2 * mm, "An")
+    if empf:
+        c.setFont(N, 8); c.setFillColor(GRAU); c.drawString(x_empf, y + 2 * mm, "An")
     c.setFillColor(colors.black)
     for i, z in enumerate(empf):
         gr = 17 if i == 0 else 15
         c.setFont(B if i == 0 or z == empf[-1] else N, gr)
         y -= gr * 0.45 * mm + 3.2 * mm
         c.drawString(x_empf, y, z[:48])
-    c.setFont(N, 8); c.setFillColor(GRAU)
-    c.drawString(rand, y_et + rand, f"Rechnung {r['nr']} · Kd.-Nr. {k['kdnr']}")
-    c.setFillColor(colors.black)
+    if not etikett:
+        c.setFont(N, 8); c.setFillColor(GRAU)
+        c.drawString(rand, y_et + rand, f"Rechnung {r['nr']} · Kd.-Nr. {k['kdnr']}")
+        c.setFillColor(colors.black)
 
     # Trennlinie zwischen den Hälften
     c.setStrokeColor(LINIE); c.setDash(1, 3); c.line(0, halb, W, halb); c.setDash()
@@ -226,15 +352,23 @@ def erzeuge_versandetikett(db, rid, ordner) -> Path:
     c.setFont(B, 9); c.setFillColor(TEAL); c.drawString(rand, yb, "Versand")
     c.setFillColor(colors.black); c.setFont(N, 9)
     xk = rand + 18 * mm
-    for dienst in ["DHL", "Deutsche Post", "Hermes", "DPD", "GLS", "Abholung"]:
+    for d_ in ["DHL", "Deutsche Post", "Hermes", "DPD", "GLS", "Abholung"]:
         c.rect(xk, yb - 0.6 * mm, 3 * mm, 3 * mm)
-        c.drawString(xk + 4.5 * mm, yb, dienst)
-        xk += (4.5 * mm + c.stringWidth(dienst, N, 9) + 7 * mm)
+        if d_ == dienst:   # gewählter Paketdienst
+            c.setLineWidth(1.1)
+            c.line(xk + 0.5 * mm, yb - 0.1 * mm, xk + 2.5 * mm, yb + 1.9 * mm)
+            c.line(xk + 0.5 * mm, yb + 1.9 * mm, xk + 2.5 * mm, yb - 0.1 * mm)
+            c.setLineWidth(0.5)
+        c.drawString(xk + 4.5 * mm, yb, d_)
+        xk += (4.5 * mm + c.stringWidth(d_, N, 9) + 7 * mm)
     def linie(text, x0, y0, laenge):
         c.setFont(N, 8); c.setFillColor(GRAU); c.drawString(x0, y0 + 1.2 * mm, text); c.setFillColor(colors.black)
         c.setStrokeColor(colors.HexColor("#8A9AA1")); c.setLineWidth(0.5)
         c.line(x0 + c.stringWidth(text, N, 8) + 2 * mm, y0, x0 + laenge, y0)
     linie("Sendungsnummer", rand, yb - 11 * mm, 120 * mm)
+    if st.get("sendungsnummer"):
+        c.setFont(B, 10)
+        c.drawString(rand + c.stringWidth("Sendungsnummer", N, 8) + 3 * mm, yb - 10.2 * mm, st["sendungsnummer"])
     linie("Porto (€)", rand + 128 * mm, yb - 11 * mm, W - 2 * rand - 128 * mm)
     linie("Versendet am", rand, yb - 21 * mm, 60 * mm)
     linie("Gepackt von", rand + 68 * mm, yb - 21 * mm, 52 * mm)
@@ -243,6 +377,12 @@ def erzeuge_versandetikett(db, rid, ordner) -> Path:
     c.setFont(N, 7); c.setFillColor(GRAU)
     import datetime as _dt
     c.drawRightString(W - rand, y_info + 5 * mm, f"Erstellt am {datum_de(_dt.date.today().isoformat())}")
+    if massstab is not None and massstab < 0.9:
+        c.setFont(B, 7.5); c.setFillColor(colors.HexColor("#A33A2B"))
+        c.drawString(rand, y_info + 5 * mm, f"Achtung: Paketschein auf {round(massstab * 100)} % verkleinert – lieber den Schein "
+                                            f"des Paketdienstes direkt drucken.")
+    elif massstab is not None and massstab < 0.995:
+        c.drawString(rand, y_info + 5 * mm, f"Paketschein auf {round(massstab * 100)} % verkleinert, damit er auf das halbe Blatt passt.")
     c.showPage()
     c.save()
     return datei

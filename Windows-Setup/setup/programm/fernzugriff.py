@@ -36,6 +36,48 @@ def lade_verbindung():
     return None
 
 
+# ---------- Einzelplatz (ohne Raspberry Pi) ----------
+# Das Setup legt einzelplatz.json an: {"python": "...pythonw.exe", "server": "...server.py", "daten": "...", "port": 8080,
+# "im_netz": false}. Dann läuft der Server auf diesem PC; das Programm startet ihn bei Bedarf selbst.
+
+def einzelplatz():
+    p = konfig_pfad().with_name("einzelplatz.json")
+    try:
+        return json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def ist_lokal(server):
+    return host_von(server) in ("127.0.0.1", "localhost", "::1")
+
+
+def einzelplatz_server_starten(cfg, warten=20):
+    """Startet den Server dieses PCs, falls er nicht schon läuft. True, sobald er antwortet."""
+    import subprocess
+    import time
+    adresse = f"http://127.0.0.1:{int(cfg.get('port', 8080))}"
+
+    def laeuft():
+        try:
+            return bool(_anfrage(f"{adresse}/api/status", timeout=1.5).get("ok"))
+        except Exception:
+            return False
+    if laeuft():
+        return True
+    befehl = [cfg["python"], cfg["server"], "--einzelplatz", "--daten", cfg["daten"], "--port", str(int(cfg.get("port", 8080)))]
+    if cfg.get("im_netz"):
+        befehl.append("--im-netz")
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "DETACHED_PROCESS", 0)
+    subprocess.Popen(befehl, cwd=str(Path(cfg["server"]).parent), creationflags=flags, close_fds=True,
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    for _ in range(int(warten * 2)):
+        time.sleep(0.5)
+        if laeuft():
+            return True
+    return False
+
+
 def speichere_verbindung(server, token, benutzer=""):
     konfig_pfad().write_text(json.dumps({"server": server, "token": token, "benutzer": benutzer}, indent=1), encoding="utf-8")
 
@@ -245,7 +287,7 @@ class RemoteDB:
                     "bestand_korrigieren", "materialkauf", "kunde_loeschbar", "kunde_anonymisieren", "konstanten",
                     "systemstatus", "mail_texte_beleg", "importieren", "stand",
                     "drucker_liste", "drucker_speichern", "drucker_status",
-                    "neu_beginnen", "dhl_daten"}
+                    "neu_beginnen", "dhl_daten", "versand_daten", "versand_speichern", "versand_etikett_entfernen"}
 
     def __getattr__(self, name):
         if name in RemoteDB.DURCHREICHEN:
@@ -320,6 +362,19 @@ class RemoteDB:
             raise ValueError("Die Datei ist größer als 20 MB.")
         return _anfrage(f"{self.server}/api/beleg/{int(aid)}", token=self.token, rohdaten=pfad.read_bytes(), typ=typ, timeout=120)
 
+    def versand_etikett_hochladen(self, rid, pfad, dienst, ausschnitt="auto"):
+        """Paketschein (PDF/PNG/JPG vom Paketdienst) zur Rechnung legen – er kommt aufs A4-Versandblatt."""
+        import urllib.parse
+        pfad = Path(pfad)
+        typ = {".pdf": "application/pdf", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg"}.get(pfad.suffix.lower())
+        if not typ:
+            raise ValueError("Bitte den Paketschein als PDF-Datei (oder als PNG/JPG-Bild) wählen.")
+        if pfad.stat().st_size > 15_000_000:
+            raise ValueError("Die Datei ist größer als 15 MB.")
+        q = urllib.parse.urlencode({"dienst": dienst, "ausschnitt": ausschnitt})
+        return _anfrage(f"{self.server}/api/versand_etikett/{int(rid)}?{q}", token=self.token, rohdaten=pfad.read_bytes(),
+                        typ=typ, timeout=120)
+
     def beleg_holen(self, aid) -> Path:
         a = self.ausgabe(aid)
         daten = _anfrage(f"{self.server}/api/beleg/{int(aid)}", token=self.token, roh=True, timeout=60)
@@ -386,6 +441,10 @@ class RemoteDB:
         r = self.rechnung(rid)
         ziel = kern.monatsordner(kern.pdf_ordner(self.einstellungen()), r["datum"]) / self._dateiname(kopf, f"XRechnung_{r['nr']}.xml")
         return self._speichern(ziel, daten)
+
+    def server_beenden(self):
+        """Einzelplatz: Server anhalten (für das Zurückholen einer Sicherung)."""
+        return _anfrage(f"{self.server}/api/server_beenden", {}, token=self.token, timeout=8)
 
     # ---- Selbst-Update ----
     def server_status(self) -> dict:

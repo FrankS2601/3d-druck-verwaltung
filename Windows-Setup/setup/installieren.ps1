@@ -5,7 +5,7 @@ param([switch]$Automatisch)
 
 $ErrorActionPreference = 'Continue'   # Fehler werden gezielt über -ErrorAction Stop / Exitcodes geprüft
 $AppName   = '3D-Druck-Verwaltung'
-$Version   = '3.14'
+$Version   = '3.16'
 $Quelle    = Split-Path -Parent $MyInvocation.MyCommand.Path
 $Ziel      = Join-Path $env:LOCALAPPDATA "Programs\$AppName"
 $Daten     = Join-Path ([Environment]::GetFolderPath('MyDocuments')) $AppName
@@ -14,7 +14,7 @@ $Desktop   = [Environment]::GetFolderPath('Desktop')
 
 $Host.UI.RawUI.WindowTitle = "$AppName – Installation"
 
-function Schritt($nr, $text) { Write-Host ""; Write-Host "[$nr/5] $text" -ForegroundColor Cyan }
+function Schritt($nr, $text) { Write-Host ""; Write-Host "[$nr/6] $text" -ForegroundColor Cyan }
 function Ok($text)          { Write-Host "      $text" -ForegroundColor Green }
 function Info($text)        { Write-Host "      $text" }
 function Abbruch($text) {
@@ -107,15 +107,80 @@ if (-not (Test-Path $VenvPy)) {
     & $Python -m venv $Venv
     if ($LASTEXITCODE -ne 0) { Abbruch 'Die Programmumgebung konnte nicht erstellt werden.' }
 }
-& $VenvPy -m pip install --disable-pip-version-check --quiet --upgrade reportlab openpyxl
-if ($LASTEXITCODE -ne 0) { Abbruch 'Die Module (reportlab, openpyxl) konnten nicht geladen werden. Besteht eine Internetverbindung?' }
+& $VenvPy -m pip install --disable-pip-version-check --quiet --upgrade reportlab openpyxl pypdfium2
+if ($LASTEXITCODE -ne 0) { Abbruch 'Die Module (reportlab, openpyxl, pypdfium2) konnten nicht geladen werden. Besteht eine Internetverbindung?' }
 & $VenvPy -c "import reportlab, openpyxl, tkinter, sqlite3" 2>$null
 if ($LASTEXITCODE -ne 0) { Abbruch 'Die Installation ist unvollständig (reportlab/openpyxl/tkinter fehlt).' }
 Ok 'Fertig'
 
-# ------------------------------------------------------------------ Verknüpfungen
-Schritt 4 'Verknüpfungen anlegen'
+# ------------------------------------------------------------------ Datenablage: Raspberry Pi oder dieser PC
+Schritt 4 'Datenablage'
 $PyW  = Join-Path $Venv 'Scripts\pythonw.exe'
+$EzDatei = Join-Path $env:APPDATA "$AppName\einzelplatz.json"
+$ServerQuelle = Join-Path $Quelle 'server\server.py'
+$Einzelplatz = $false
+$ImNetz = $false
+if (Test-Path $EzDatei) {
+    $Einzelplatz = $true                       # bisherige Wahl beibehalten
+    try { $ImNetz = [bool]((Get-Content $EzDatei -Raw | ConvertFrom-Json).im_netz) } catch {}
+} elseif (Test-Path (Join-Path $Quelle 'nur-pc')) {
+    # Paket „nur PC“: ohne Raspberry Pi, keine Auswahl
+    $Einzelplatz = $true
+    if (-not $Automatisch) {
+        $n = Read-Host "      Sollen iPad oder Handy im Heimnetz darauf zugreifen können? (j/N)"
+        $ImNetz = ($n -match '^[jJyY]')
+    }
+} elseif (-not $Automatisch -and (Test-Path $ServerQuelle)) {
+    Write-Host "      Wo sollen die Daten liegen?"
+    Write-Host "       [1] Auf einem Raspberry Pi im Heimnetz (mehrere PCs, iPad, Drucker-Anzeige am Pi)"
+    Write-Host "       [2] Alles auf diesem PC – ohne Raspberry Pi"
+    $w = Read-Host "      Auswahl (1/2, Enter = 1)"
+    if ($w.Trim() -eq '2') {
+        $Einzelplatz = $true
+        $n = Read-Host "      Sollen iPad oder Handy im Heimnetz darauf zugreifen können? (j/N)"
+        $ImNetz = ($n -match '^[jJyY]')
+    }
+}
+if ($Einzelplatz) {
+    if (-not (Test-Path $ServerQuelle)) { Abbruch 'Der Serverteil fehlt im Paket (Ordner setup\server).' }
+    $ServerZiel = Join-Path $Ziel 'server'
+    # Daten bewusst NICHT im Dokumente-Ordner: der liegt oft in OneDrive, und eine laufende Datenbank darf nicht
+    # synchronisiert werden. Gesichert wird täglich als Kopie in den OneDrive-Ordner.
+    $DatenPC = Join-Path $env:LOCALAPPDATA "$AppName\Daten"
+    try {
+        New-Item -ItemType Directory -Force -Path $ServerZiel, $DatenPC -ErrorAction Stop | Out-Null
+        Copy-Item (Join-Path $Quelle 'server\*') $ServerZiel -Recurse -Force -ErrorAction Stop
+    } catch { Abbruch "Serverteil konnte nicht kopiert werden: $($_.Exception.Message)" }
+    Get-ChildItem $ServerZiel -Recurse -File | Unblock-File -ErrorAction SilentlyContinue
+    $ServerPy = Join-Path $ServerZiel 'server.py'
+    & $VenvPy $ServerPy --daten $DatenPC --hat-konto 2>$null
+    if ($LASTEXITCODE -ne 0) {
+        if ($Automatisch) { Abbruch 'Es gibt noch kein Inhaber-Konto. Bitte Setup.bat einmal von Hand ausführen.' }
+        Write-Host ""
+        Write-Host "      Lege jetzt DEIN Konto als Inhaber an (Benutzername, Anzeigename, Passwort mit mind. 8 Zeichen):" -ForegroundColor Yellow
+        & $VenvPy $ServerPy --daten $DatenPC --konto
+        if ($LASTEXITCODE -ne 0) { Abbruch 'Das Inhaber-Konto konnte nicht angelegt werden.' }
+    }
+    $cfg = [ordered]@{ python = $PyW; server = $ServerPy; daten = $DatenPC; port = 8080; im_netz = $ImNetz }
+    New-Item -ItemType Directory -Force -Path (Split-Path $EzDatei -Parent) | Out-Null
+    [IO.File]::WriteAllText($EzDatei, ($cfg | ConvertTo-Json), (New-Object System.Text.UTF8Encoding $false))
+    # Eine gespeicherte Verbindung zu einem Raspberry Pi passt nicht mehr – beiseitelegen
+    $Verb = Join-Path $env:APPDATA "$AppName\verbindung.json"
+    if (Test-Path $Verb) {
+        try {
+            $s = (Get-Content $Verb -Raw | ConvertFrom-Json).server
+            if ($s -and $s -notmatch '127\.0\.0\.1|localhost') { Move-Item $Verb ($Verb + '.raspberry-pi') -Force }
+        } catch {}
+    }
+    Ok "Alles auf diesem PC. Daten: $DatenPC"
+    Ok "Tägliche Sicherung in den OneDrive-Ordner (Unterordner $AppName)."
+    if ($ImNetz) { Info "iPad/Handy: http://<IP dieses PCs>:8080 – Windows fragt beim ersten Start, ob Python ins Netz darf: 'Private Netzwerke' erlauben." }
+} else {
+    Ok 'Daten auf dem Raspberry Pi (Anleitung, Kapitel 2).'
+}
+
+# ------------------------------------------------------------------ Verknüpfungen
+Schritt 5 'Verknüpfungen anlegen'
 $Main = Join-Path $Ziel 'druckverwaltung.pyw'
 $Icon = Join-Path $Ziel 'app.ico'
 $sh = New-Object -ComObject WScript.Shell
@@ -137,10 +202,17 @@ if (Test-Path (Join-Path $Ziel 'Anleitung.pdf')) {
 Neue-Verknuepfung (Join-Path $StartMenu 'Datenordner.lnk') $Daten '' $null 'Datenbank, Rechnungs-PDFs und Sicherungen'
 $Uninst = "powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$(Join-Path $Ziel 'deinstallieren.ps1')`""
 Neue-Verknuepfung (Join-Path $StartMenu "$AppName deinstallieren.lnk") 'powershell.exe' "-NoProfile -ExecutionPolicy Bypass -File `"$(Join-Path $Ziel 'deinstallieren.ps1')`"" $null 'Programm entfernen'
+if ($Einzelplatz) {
+    # Server beim Anmelden an Windows unsichtbar starten (iPad und tägliche Sicherung auch ohne geöffnetes Programm)
+    $SArg = "`"$ServerPy`" --einzelplatz --daten `"$DatenPC`"" + $(if ($ImNetz) { ' --im-netz' } else { '' })
+    Neue-Verknuepfung (Join-Path ([Environment]::GetFolderPath('Startup')) "$AppName Server.lnk") $PyW $SArg $null 'Datenteil der 3D-Druck-Verwaltung'
+    Neue-Verknuepfung (Join-Path $StartMenu 'Programmdaten (ohne Pi).lnk') $DatenPC '' $null 'Datenbank, Belege, Rechnungsarchiv'
+    Start-Process $PyW -ArgumentList $SArg -WorkingDirectory $Ziel -WindowStyle Hidden
+}
 Ok 'Desktop und Startmenü'
 
 # ------------------------------------------------------------------ Registrierung (Apps & Features)
-Schritt 5 'In Windows registrieren'
+Schritt 6 'In Windows registrieren'
 $Reg = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\$AppName"
 New-Item -Path $Reg -Force | Out-Null
 $werte = @{

@@ -95,6 +95,7 @@ STANDARD_EINSTELLUNGEN = {
     "kontoinhaber": "",
     # 3.11: Versandetikett auf A4 – welche Hälfte ist das Klebeetikett ("oben" / "unten")
     "etikett_haelfte": "oben",
+    "versand_dienst": "DHL",
     "mail_text_mahnung": "Guten Tag {NAME},\n\nsicher ist es Ihrer Aufmerksamkeit entgangen: Die Rechnung {RECHNUNG} "
                          "über {BETRAG} ist noch offen. Anbei erhalten Sie die {STUFE} als PDF. Bitte überweisen Sie den "
                          "offenen Betrag bis zum {FRIST}.\n\nSollte sich Ihre Zahlung mit diesem Schreiben überschnitten haben, "
@@ -477,6 +478,61 @@ def dhl_empfaenger(k) -> dict:
                 email=(k.get("email") or "").strip(), kdnr=k.get("kdnr") or "")
 
 
+# --------------------------------------------------------------------------
+# Versand (DHL, Hermes, DPD) – Frankieren immer beim Paketdienst, hier nur Daten, Sendungsnummer und Etikett
+# --------------------------------------------------------------------------
+VERSANDDIENSTE = {
+    "DHL": {"frankieren": "https://www.dhl.de/de/privatkunden/pakete-versenden/online-frankieren.html",
+            "frankieren_text": "DHL Online-Frankierung",
+            "verfolgen": "https://www.dhl.de/de/privatkunden/pakete-empfangen/verfolgen.html?piececode={nr}",
+            "aufkleben": "DHL-Paketmarke / Internetmarke"},
+    "Hermes": {"frankieren": "https://www.myhermes.de/", "frankieren_text": "Hermes Paketschein (myhermes.de)",
+               "verfolgen": "https://www.myhermes.de/empfangen/sendungsverfolgung/sendungsinformation#{nr}",
+               "aufkleben": "Hermes-Paketschein"},
+    "DPD": {"frankieren": "https://www.dpd.com/de/de/", "frankieren_text": "DPD Paketschein (dpd.com)",
+            "verfolgen": "https://tracking.dpd.de/status/de_DE/parcel/{nr}",
+            "aufkleben": "DPD-Paketschein"},
+}
+# Welcher Teil der Seite des Paketdienstes ist das Etikett? (Hermes druckt z. B. oben das Etikett, unten die Quittung)
+ETIKETT_AUSSCHNITTE = {"auto": "Automatisch (oberer Teil der Seite)", "ganz": "Ganze Seite", "oben": "Obere Hälfte",
+                       "unten": "Untere Hälfte", "ol": "Oben links (Viertel)", "or": "Oben rechts (Viertel)",
+                       "ul": "Unten links (Viertel)", "ur": "Unten rechts (Viertel)"}
+ETIKETT_TYPEN = {"application/pdf": ".pdf", "image/png": ".png", "image/jpeg": ".jpg"}
+ETIKETT_MAX = 15_000_000
+
+
+def versand_ordner() -> Path:
+    o = daten_ordner() / "Versandetiketten"
+    o.mkdir(parents=True, exist_ok=True)
+    return o
+
+
+def sendungsnummer_pruefen(nr) -> str:
+    nr = re.sub(r"\s+", "", str(nr or "")).upper()
+    if nr and not re.fullmatch(r"[A-Z0-9-]{6,40}", nr):
+        raise ValueError("Die Sendungsnummer darf nur Buchstaben und Ziffern enthalten (6 bis 40 Zeichen).")
+    return nr
+
+
+def verfolgen_url(dienst, nr):
+    d = VERSANDDIENSTE.get(dienst)
+    if not d or not nr:
+        return ""
+    import urllib.parse
+    return d["verfolgen"].format(nr=urllib.parse.quote(nr))
+
+
+def etikett_typ_pruefen(daten: bytes, typ: str) -> str:
+    """Endung für ein hochgeladenes Etikett – nur PDF, PNG, JPG; der Inhalt muss zum Typ passen."""
+    endung = ETIKETT_TYPEN.get((typ or "").split(";")[0].strip().lower())
+    kennung = {".pdf": b"%PDF", ".png": b"\x89PNG", ".jpg": b"\xff\xd8"}
+    if not endung or not daten.startswith(kennung[endung]):
+        raise ValueError("Bitte den Paketschein als PDF-Datei (oder als PNG/JPG-Bild) wählen.")
+    if len(daten) > ETIKETT_MAX:
+        raise ValueError("Die Datei ist größer als 15 MB.")
+    return endung
+
+
 def version_tupel(v):
     """„3.12“ → (3, 12) – zum Vergleichen von Versionsnummern (3.12 ist neuer als 3.9)."""
     return tuple(int(t) for t in re.findall(r"\d+", str(v or "0"))[:4]) or (0,)
@@ -700,6 +756,9 @@ CREATE TABLE IF NOT EXISTS angebot_positionen (
 CREATE TABLE IF NOT EXISTS materialbuchungen (
     id INTEGER PRIMARY KEY, material_id INTEGER NOT NULL REFERENCES material(id), datum TEXT NOT NULL,
     gramm REAL NOT NULL, grund TEXT NOT NULL, notiz TEXT, erfasst_von TEXT, erfasst TEXT);
+CREATE TABLE IF NOT EXISTS sendungen (
+    rechnung_id INTEGER PRIMARY KEY REFERENCES rechnungen(id) ON DELETE CASCADE, dienst TEXT NOT NULL,
+    sendungsnummer TEXT, etikett_datei TEXT, ausschnitt TEXT NOT NULL DEFAULT 'auto', geaendert TEXT, geaendert_von TEXT);
 CREATE TABLE IF NOT EXISTS positionen (
     id INTEGER PRIMARY KEY, rechnung_id INTEGER NOT NULL REFERENCES rechnungen(id) ON DELETE CASCADE,
     pos INTEGER NOT NULL, beschreibung TEXT NOT NULL, material_id INTEGER REFERENCES material(id),
@@ -784,6 +843,8 @@ class DB:
         if iban and not iban_gueltig(iban):
             raise ValueError("Die IBAN ist ungültig (Prüfziffer stimmt nicht) – bitte prüfen. "
                              "Eine falsche IBAN würde auf jeder Rechnung und im GiroCode stehen.")
+        if "versand_dienst" in werte and werte["versand_dienst"] not in VERSANDDIENSTE:
+            raise ValueError("Unbekannter Paketdienst.")
         with self.con:
             for k, v in werte.items():
                 if k not in STANDARD_EINSTELLUNGEN:
@@ -1027,7 +1088,14 @@ class DB:
             raise ValueError("Nur Entwürfe können gelöscht werden. Versendete Rechnungen bitte stornieren.")
         with self.con:
             self.con.execute("UPDATE angebote SET rechnung_id=NULL, status='Versendet' WHERE rechnung_id=?", (rid,))
+            st = self.sendung(rid)
+            self.con.execute("DELETE FROM sendungen WHERE rechnung_id=?", (rid,))
             self.con.execute("DELETE FROM rechnungen WHERE id=?", (rid,))
+        if st and st.get("etikett_datei"):
+            try:
+                (versand_ordner() / st["etikett_datei"]).unlink()
+            except OSError:
+                pass
 
     # ---- Logo ----
     def logo_waehlen(self, kunde_id):
@@ -1055,6 +1123,82 @@ class DB:
             raise ValueError("Dieser Kunde ist anonymisiert – keine Adresse vorhanden.")
         gramm = sum((p["gramm"] or 0) * (p["menge"] or 0) for p in self.positionen(rid))
         return dict(dhl_empfaenger(k), rechnung=r["nr"], gramm=round(gramm))
+
+    def sendung(self, rid):
+        z = self.con.execute("SELECT * FROM sendungen WHERE rechnung_id=?", (rid,)).fetchone()
+        return dict(z) if z else None
+
+    def versand_daten(self, rid):
+        """Alles für das Versand-Fenster: Empfänger (Straße/Hausnummer getrennt), Gewicht, gewählter Paketdienst,
+        Sendungsnummer, ob ein Etikett eingelesen ist, und die Links der Paketdienste."""
+        d = self.dhl_daten(rid)
+        st = self.sendung(rid) or {}
+        dienst = st.get("dienst") or self.einstellungen().get("versand_dienst") or "DHL"
+        if dienst not in VERSANDDIENSTE:
+            dienst = "DHL"
+        etikett = bool(st.get("etikett_datei")) and (versand_ordner() / st["etikett_datei"]).exists()
+        return dict(d, rid=rid, dienst=dienst, sendungsnummer=st.get("sendungsnummer") or "", etikett=etikett,
+                    ausschnitt=st.get("ausschnitt") or "auto", geaendert=st.get("geaendert") or "",
+                    verfolgen=verfolgen_url(dienst, st.get("sendungsnummer")),
+                    dienste=[dict(name=k, frankieren=v["frankieren"], frankieren_text=v["frankieren_text"])
+                             for k, v in VERSANDDIENSTE.items()],
+                    ausschnitte=[[k, v] for k, v in ETIKETT_AUSSCHNITTE.items()])
+
+    def versand_speichern(self, rid, dienst, sendungsnummer="", ausschnitt=None):
+        """Paketdienst und Sendungsnummer zu einer Rechnung merken (steht dann auf dem Versandbeleg)."""
+        self.rechnung(rid)["nr"]
+        if dienst not in VERSANDDIENSTE:
+            raise ValueError("Unbekannter Paketdienst.")
+        nr = sendungsnummer_pruefen(sendungsnummer)
+        alt = self.sendung(rid) or {}
+        if ausschnitt is None:
+            ausschnitt = alt.get("ausschnitt") or "auto"
+        if ausschnitt not in ETIKETT_AUSSCHNITTE:
+            raise ValueError("Unbekannter Ausschnitt.")
+        etikett = alt.get("etikett_datei")
+        if etikett and alt.get("dienst") != dienst:
+            # anderer Paketdienst: der eingelesene Schein gehört nicht mehr dazu
+            try:
+                (versand_ordner() / etikett).unlink()
+            except OSError:
+                pass
+            etikett = None
+        with self.con:
+            self.con.execute(
+                "INSERT INTO sendungen (rechnung_id, dienst, sendungsnummer, etikett_datei, ausschnitt, geaendert, geaendert_von) "
+                "VALUES (?,?,?,?,?,?,?) ON CONFLICT(rechnung_id) DO UPDATE SET dienst=excluded.dienst, "
+                "sendungsnummer=excluded.sendungsnummer, etikett_datei=excluded.etikett_datei, ausschnitt=excluded.ausschnitt, "
+                "geaendert=excluded.geaendert, geaendert_von=excluded.geaendert_von",
+                (rid, dienst, nr, etikett, ausschnitt, dt.datetime.now().isoformat(timespec="seconds"),
+                 getattr(self, "benutzer", "")))
+        return dict(dienst=dienst, sendungsnummer=nr, vorher=alt)
+
+    def versand_etikett_setzen(self, rid, datei, dienst=None):
+        """Eingelesenes Etikett (Dateiname im Ordner Versandetiketten) zur Rechnung merken; gibt die alte Datei zurück."""
+        alt = self.sendung(rid) or {}
+        dienst = dienst or alt.get("dienst") or self.einstellungen().get("versand_dienst") or "DHL"
+        if dienst not in VERSANDDIENSTE:
+            raise ValueError("Unbekannter Paketdienst.")
+        with self.con:
+            self.con.execute(
+                "INSERT INTO sendungen (rechnung_id, dienst, sendungsnummer, etikett_datei, ausschnitt, geaendert, geaendert_von) "
+                "VALUES (?,?,?,?,?,?,?) ON CONFLICT(rechnung_id) DO UPDATE SET dienst=excluded.dienst, "
+                "etikett_datei=excluded.etikett_datei, ausschnitt=excluded.ausschnitt, geaendert=excluded.geaendert, "
+                "geaendert_von=excluded.geaendert_von",
+                (rid, dienst, alt.get("sendungsnummer") or "", datei, alt.get("ausschnitt") or "auto",
+                 dt.datetime.now().isoformat(timespec="seconds"), getattr(self, "benutzer", "")))
+        return alt.get("etikett_datei")
+
+    def versand_etikett_entfernen(self, rid):
+        alt = self.sendung(rid) or {}
+        if alt.get("etikett_datei"):
+            with self.con:
+                self.con.execute("UPDATE sendungen SET etikett_datei=NULL WHERE rechnung_id=?", (rid,))
+            try:
+                (versand_ordner() / alt["etikett_datei"]).unlink()
+            except OSError:
+                pass
+        return dict(entfernt=bool(alt.get("etikett_datei")))
 
     def dhl_adressbuch_csv(self) -> str:
         """Alle Kunden mit Anschrift als CSV im Outlook-Format (so importiert das DHL-Kundenkonto Adressen)."""
@@ -1335,7 +1479,7 @@ class DB:
         anzahl = {t: zaehl(t) for t in ("rechnungen", "angebote", "kunden", "ausgaben", "zahlungen", "mahnungen", "materialbuchungen")}
         jetzt = dt.datetime.now().isoformat(timespec="seconds")
         with self.con:
-            for t in ("zahlungen", "mahnungen", "positionen", "rechnungen", "angebot_positionen", "angebote",
+            for t in ("zahlungen", "mahnungen", "sendungen", "positionen", "rechnungen", "angebot_positionen", "angebote",
                       "ausgaben", "materialbuchungen", "kunden"):
                 self.con.execute(f"DELETE FROM {t}")
             if material == "null":

@@ -11,7 +11,7 @@ import fernzugriff
 import altdaten
 from kern import euro, zahl, zahl_de, datum_de, datum_iso, stunden
 
-VERSION = "3.14"
+VERSION = "3.16"
 
 # Bildschirm-Skalierung: Windows meldet bei 150 % / 200 % (z. B. Surface) mehr Pixel pro Zoll. Schriften wachsen
 # dann von selbst mit, feste Pixelmaße (Fenstergröße, Spaltenbreiten, Zeilenhöhe, Umbruchbreiten) nicht – deshalb
@@ -367,10 +367,12 @@ class PositionsDialog(Dialog):
 
 
 class VerbindungsDialog(Dialog):
-    def __init__(self, parent, server="druckpi.local", benutzer=""):
-        super().__init__(parent, "Mit dem Raspberry Pi verbinden")
-        ttk.Label(self.inhalt, text="Deine Daten liegen auf dem Raspberry Pi. Gib seine Adresse sowie deinen\n"
-                                    "Benutzernamen und dein Passwort ein.", foreground="#4A5A61").grid(
+    def __init__(self, parent, server="druckpi.local", benutzer="", einzelplatz=False):
+        super().__init__(parent, "Anmelden" if einzelplatz else "Mit dem Raspberry Pi verbinden")
+        text = ("Die Daten liegen auf diesem PC. Melde dich mit deinem Benutzernamen und Passwort an."
+                if einzelplatz else "Deine Daten liegen auf dem Raspberry Pi. Gib seine Adresse sowie deinen\n"
+                                    "Benutzernamen und dein Passwort ein.")
+        ttk.Label(self.inhalt, text=text, foreground="#4A5A61").grid(
             row=self.zeile, column=0, columnspan=3, sticky="w", pady=(0, 10))
         self.zeile += 1
         self.feld("server", "Adresse", server, 34, hinweis="z. B. druckpi.local oder 192.168.10.50")
@@ -674,20 +676,32 @@ class PlattenWahl(Dialog):
 
 
 class VersandDialog(Dialog):
-    """Versand einer Rechnung: Versandetikett (A4) öffnen und die Adresse Feld für Feld für die DHL-Onlinefrankierung kopieren."""
-    DHL_URL = "https://www.dhl.de/de/privatkunden/pakete-versenden/online-frankieren.html"
+    """Versand einer Rechnung mit DHL, Hermes oder DPD: Adresse Feld für Feld kopieren und beim Paketdienst einfügen,
+    den gekauften Paketschein einlesen (kommt aufs A4-Versandblatt), Sendungsnummer merken."""
 
-    def __init__(self, parent, db, rid):
-        d = db.dhl_daten(rid)
+    def __init__(self, parent, db, rid, darf=True):
+        d = db.versand_daten(rid)
         super().__init__(parent, f"Versand – Rechnung {d['rechnung']}")
-        self.db, self.rid = db, rid
+        self.db, self.rid, self.d, self.darf = db, rid, d, darf
+        grau = "#6B7B83"
+
+        # Paketdienst
+        ttk.Label(self.inhalt, text="Paketdienst").grid(row=self.zeile, column=0, sticky="w", pady=3, padx=(0, 10))
         f = ttk.Frame(self.inhalt)
-        f.grid(row=self.zeile, column=0, columnspan=3, sticky="w", pady=(0, 8))
-        ttk.Button(f, text="Versandetikett (A4) öffnen", style="Akzent.TButton", command=self._etikett).pack(side="left")
-        ttk.Button(f, text="DHL Online-Frankierung", command=lambda: __import__("webbrowser").open(self.DHL_URL)).pack(side="left", padx=6)
+        f.grid(row=self.zeile, column=1, columnspan=2, sticky="w")
+        self.dienst = tk.StringVar(value=d["dienst"])
+        for x in d["dienste"]:
+            ttk.Radiobutton(f, text=x["name"], value=x["name"], variable=self.dienst, command=self._dienst_wechsel,
+                            state="normal" if darf else "disabled").pack(side="left", padx=(0, 12))
         self.zeile += 1
-        ttk.Label(self.inhalt, text="Für DHL: Feld für Feld kopieren und in der Onlinefrankierung einfügen.",
-                  foreground="#6B7B83").grid(row=self.zeile, column=0, columnspan=3, sticky="w")
+
+        # 1. Paketschein kaufen
+        self._ueberschrift("1. Paketschein kaufen")
+        f = ttk.Frame(self.inhalt)
+        f.grid(row=self.zeile, column=0, columnspan=3, sticky="w", pady=(0, 4))
+        self.link_knopf = ttk.Button(f, command=self._frankieren)
+        self.link_knopf.pack(side="left")
+        ttk.Label(f, text="  Feld für Feld kopieren und beim Paketdienst einfügen.", foreground=grau).pack(side="left")
         self.zeile += 1
         for key, label in [("name", "Name / Firma"), ("zusatz", "Adresszusatz (z. Hd.)"), ("strasse", "Straße"),
                            ("hausnr", "Hausnummer"), ("plz", "PLZ"), ("ort", "Ort")]:
@@ -698,22 +712,152 @@ class VersandDialog(Dialog):
         if not d["hausnr"]:
             hinweis += ("\n" if hinweis else "") + "Hausnummer nicht erkannt – bitte die Straße beim Kunden prüfen."
         if hinweis:
-            ttk.Label(self.inhalt, text=hinweis, foreground="#6B7B83").grid(row=self.zeile, column=0, columnspan=3, sticky="w", pady=(6, 0))
+            ttk.Label(self.inhalt, text=hinweis, foreground=grau).grid(row=self.zeile, column=0, columnspan=3, sticky="w", pady=(4, 0))
             self.zeile += 1
+
+        # 2. Paketschein einlesen
+        self._ueberschrift("2. Paketschein aufs Versandblatt (optional)")
+        ttk.Label(self.inhalt, text="Den gekauften Paketschein (PDF) einlesen – er kommt auf die Etikett-Hälfte des A4-Blatts.\n"
+                                    "Ohne Einlesen bleibt dort Platz zum Aufkleben.", foreground=grau,
+                  justify="left").grid(row=self.zeile, column=0, columnspan=3, sticky="w")
+        self.zeile += 1
+        self.ausschnitte = {t: k for k, t in d["ausschnitte"]}
+        self.ausschnitt = self.feld("ausschnitt", "Teil der Seite", dict(d["ausschnitte"]).get(d["ausschnitt"], ""), 40,
+                                    werte=list(self.ausschnitte))
+        self.ausschnitt.configure(state="readonly" if darf else "disabled")
+        f = ttk.Frame(self.inhalt)
+        f.grid(row=self.zeile, column=1, columnspan=2, sticky="w", pady=(2, 0))
+        self.status = tk.StringVar()
+        ttk.Label(f, textvariable=self.status).pack(side="left")
+        self.k_wahl = ttk.Button(f, text="Paketschein (PDF) wählen …", command=self._einlesen)
+        self.k_weg = ttk.Button(f, text="Entfernen", command=self._entfernen)
+        self.zeile += 1
+
+        # 3. Sendungsnummer
+        self._ueberschrift("3. Sendungsnummer")
+        self.feld("nr", "Sendungsnummer", d["sendungsnummer"], 40, nur_lesen=not darf)
+        f = ttk.Frame(self.inhalt)
+        f.grid(row=self.zeile - 1, column=2, sticky="w", padx=(8, 0))
+        if darf:
+            ttk.Button(f, text="Speichern", command=self._nr_speichern).pack(side="left")
+        self.k_verfolgen = ttk.Button(self.inhalt, text="Sendung verfolgen", command=self._verfolgen)
+        self.k_verfolgen.grid(row=self.zeile, column=1, sticky="w", pady=(2, 0))
+        self.zeile += 1
+
         k = ttk.Frame(self.inhalt)
         k.grid(row=self.zeile + 1, column=0, columnspan=3, sticky="e", pady=(12, 0))
-        ttk.Button(k, text="Fertig", command=self.destroy).pack(side="right")
+        ttk.Button(k, text="Fertig", command=self.destroy).pack(side="right", padx=(6, 0))
+        ttk.Button(k, text="Versandblatt (A4) öffnen", style="Akzent.TButton", command=self._etikett).pack(side="right")
+        self._anzeigen()
+
+    def _ueberschrift(self, text):
+        ttk.Label(self.inhalt, text=text, font=("Segoe UI", 10, "bold")).grid(row=self.zeile, column=0, columnspan=3, sticky="w",
+                                                                              pady=(10, 2))
+        self.zeile += 1
+
+    def _x(self):
+        return next((x for x in self.d["dienste"] if x["name"] == self.d["dienst"]), self.d["dienste"][0])
+
+    def _anzeigen(self):
+        self.dienst.set(self.d["dienst"])
+        self.link_knopf.configure(text=self._x()["frankieren_text"] + " ↗")
+        self.felder["nr"].set(self.d["sendungsnummer"])
+        self.k_wahl.pack_forget()
+        self.k_weg.pack_forget()
+        if self.d["etikett"]:
+            self.status.set(f"✓ {self.d['dienst']}-Paketschein ist eingelesen.  ")
+            if self.darf:
+                self.k_wahl.configure(text="Anderen Schein einlesen …")
+                self.k_wahl.pack(side="left")
+                self.k_weg.pack(side="left", padx=(6, 0))
+        else:
+            self.status.set("" if self.darf else "Kein Paketschein eingelesen.")
+            if self.darf:
+                self.k_wahl.configure(text="Paketschein (PDF) wählen …")
+                self.k_wahl.pack(side="left")
+        if self.d["verfolgen"]:
+            self.k_verfolgen.grid()
+        else:
+            self.k_verfolgen.grid_remove()
+
+    def _neu(self):
+        self.d.update(self.db.versand_daten(self.rid))
+        self._anzeigen()
+
+    def _dienst_wechsel(self):
+        if self.dienst.get() == self.d["dienst"]:
+            return
+        if (self.d["etikett"] or self.d["sendungsnummer"]) and not messagebox.askyesno(
+                f"Zu {self.dienst.get()} wechseln", f"Paketschein und Sendungsnummer von {self.d['dienst']} werden dabei entfernt. "
+                                                    "Wechseln?", parent=self):
+            self.dienst.set(self.d["dienst"])
+            return
+        try:
+            self.db.versand_speichern(self.rid, self.dienst.get(), "")
+            self._neu()
+        except Exception as ex:
+            self.dienst.set(self.d["dienst"])
+            fehler(self, str(ex))
+
+    def _frankieren(self):
+        import webbrowser
+        webbrowser.open(self._x()["frankieren"])
+
+    def _verfolgen(self):
+        import webbrowser
+        if self.d["verfolgen"]:
+            webbrowser.open(self.d["verfolgen"])
 
     def _kopieren(self, key):
         self.clipboard_clear()
         self.clipboard_append(self.felder[key].get())
         self.title(f"Kopiert: {self.felder[key].get()}")
 
+    def _einlesen(self):
+        from pathlib import Path
+        start = Path.home() / "Downloads"
+        pfad = filedialog.askopenfilename(parent=self, title=f"{self.d['dienst']}-Paketschein wählen",
+                                          initialdir=str(start) if start.is_dir() else None,
+                                          filetypes=[("Paketschein", "*.pdf *.png *.jpg *.jpeg"), ("Alle Dateien", "*.*")])
+        if not pfad:
+            return
+        aus = self.ausschnitte.get(self.felder["ausschnitt"].get(), "auto")
+        self.config(cursor="watch")
+        self.update_idletasks()
+        try:
+            self.db.versand_etikett_hochladen(self.rid, pfad, self.d["dienst"], aus)
+            self._neu()
+            if messagebox.askyesno("Paketschein eingelesen", "Der Paketschein ist eingelesen.\n\nVersandblatt (A4) jetzt öffnen und prüfen?",
+                                   parent=self):
+                self._etikett()
+        except Exception as ex:
+            fehler(self, f"Der Paketschein konnte nicht eingelesen werden:\n{ex}")
+        finally:
+            self.config(cursor="")
+
+    def _entfernen(self):
+        if not messagebox.askyesno("Paketschein entfernen", "Paketschein entfernen? Das Versandblatt hat danach wieder Platz "
+                                                            "zum Aufkleben.", parent=self):
+            return
+        try:
+            self.db.versand_etikett_entfernen(self.rid)
+            self._neu()
+        except Exception as ex:
+            fehler(self, str(ex))
+
+    def _nr_speichern(self):
+        try:
+            self.db.versand_speichern(self.rid, self.d["dienst"], self.felder["nr"].get())
+            self._neu()
+            self.title(f"Gespeichert: Sendungsnummer {self.d['sendungsnummer'] or '(leer)'}")
+        except Exception as ex:
+            fehler(self, str(ex))
+
     def _etikett(self):
         try:
             kern.oeffne_datei(self.db.dokument("versand", self.rid))
         except Exception as ex:
-            fehler(self, f"Versandetikett konnte nicht erstellt werden:\n{ex}")
+            fehler(self, f"Versandblatt konnte nicht erstellt werden:\n{ex}")
 
 
 class UpdateFortschritt(Dialog):
@@ -1345,13 +1489,20 @@ class App(tk.Tk):
 
     # ---------- Verbindung zum Raspberry Pi ----------
     def _verbinden(self, zwingend_dialog=False):
+        ez = fernzugriff.einzelplatz()
+        if ez and not fernzugriff.einzelplatz_server_starten(ez):
+            messagebox.showerror("Start nicht möglich",
+                                 "Der Datenteil des Programms (Server) ließ sich auf diesem PC nicht starten.\n\n"
+                                 f"Hinweise stehen in {ez.get('daten', '')}\\server.log. Setup.bat noch einmal ausführen hilft meist.",
+                                 parent=self)
+            return None
         v = None if zwingend_dialog else fernzugriff.lade_verbindung()
         while True:
             if v:
                 db = fernzugriff.RemoteDB(v["server"], v["token"])
                 try:
                     db.pruefen()
-                    if db.server.startswith("http://") and not v.get("ohne_https"):
+                    if db.server.startswith("http://") and not v.get("ohne_https") and not fernzugriff.ist_lokal(db.server):
                         db = self._auf_https_umstellen(db, v)
                     return db
                 except fernzugriff.Anmeldefehler:
@@ -1370,7 +1521,8 @@ class App(tk.Tk):
                         return None
                     if antwort:
                         continue
-            d = VerbindungsDialog(self, (v or {}).get("server", "druckpi.local"), (v or {}).get("benutzer", "")).zeigen()
+            vorgabe = f"http://127.0.0.1:{int(ez.get('port', 8080))}" if ez else "druckpi.local"
+            d = VerbindungsDialog(self, (v or {}).get("server", vorgabe), (v or {}).get("benutzer", ""), einzelplatz=bool(ez)).zeigen()
             if not d:
                 return None if not v else None
             fernzugriff.speichere_verbindung(*d)
@@ -2001,13 +2153,13 @@ class App(tk.Tk):
                 fehler(self, f"PDF konnte nicht erstellt werden:\n{ex}")
 
     def r_etikett(self):
-        """Versand: A4-Versandetikett und Adresse für die DHL-Onlinefrankierung."""
+        """Versand mit DHL, Hermes oder DPD: Adresse kopieren, Paketschein einlesen, A4-Versandblatt."""
         rid = self._gewaehlt()
         if rid:
             try:
                 if self.db.rechnung(rid)["status"] == "Storniert":
                     return fehler(self, "Eine stornierte Rechnung wird nicht verschickt.")
-                VersandDialog(self, self.db, rid).zeigen()
+                VersandDialog(self, self.db, rid, darf=self.kann("schreiben")).zeigen()
             except Exception as ex:
                 fehler(self, f"Versand konnte nicht geöffnet werden:\n{ex}")
 
@@ -2515,6 +2667,12 @@ class App(tk.Tk):
                      state="readonly").grid(row=z[0], column=1, sticky="w", pady=2)
         ttk.Label(t, text="welche Hälfte des Bogens das Klebeetikett ist", foreground="#6B7B83").grid(row=z[0], column=2, sticky="w", padx=6)
         z[0] += 1
+        ttk.Label(t, text="Paketdienst (Vorgabe)").grid(row=z[0], column=0, sticky="w", pady=2)
+        self.dienst_var = tk.StringVar(value="DHL")
+        ttk.Combobox(t, textvariable=self.dienst_var, values=["DHL", "Hermes", "DPD"], width=16,
+                     state="readonly").grid(row=z[0], column=1, sticky="w", pady=2)
+        ttk.Label(t, text="vorausgewählt im Versand-Fenster", foreground="#6B7B83").grid(row=z[0], column=2, sticky="w", padx=6)
+        z[0] += 1
         titel("Steuer und Zahlung")
         self.ku = tk.BooleanVar()
         ttk.Checkbutton(t, text="Kleinunternehmer nach § 19 UStG (keine Umsatzsteuer, Hinweis wird gedruckt)",
@@ -2606,7 +2764,10 @@ class App(tk.Tk):
         if self.kann("einstellungen") and isinstance(self.db, fernzugriff.RemoteDB):
             ttk.Button(doku, text="Drucker für die Statusanzeige …", command=lambda: DruckerFenster(self, self.db)).pack(side="left", padx=6)
             ttk.Button(doku, text="Testphase beenden – neu beginnen …", command=self.e_neu_beginnen).pack(side="left", padx=6)
-            ttk.Button(doku, text="Update einspielen …", command=self.e_update_einspielen).pack(side="left", padx=6)
+            if fernzugriff.einzelplatz():
+                ttk.Button(doku, text="Sicherung zurückholen …", command=self.e_sicherung_zurueck).pack(side="left", padx=6)
+            else:
+                ttk.Button(doku, text="Update einspielen …", command=self.e_update_einspielen).pack(side="left", padx=6)
         verschl = "verschlüsselt (HTTPS)" if self.db.server.startswith("https") else "UNVERSCHLÜSSELT – siehe Anleitung „Verschlüsselung“"
         ttk.Label(t, text=f"Verbindung zum Pi: {verschl}", foreground="#6B7B83").grid(row=z[0] + 3, column=0, columnspan=3, sticky="w", pady=(10, 0))
         ttk.Label(t, text=f"3D-Druck-Verwaltung {VERSION} · Open Source (MIT-Lizenz)", foreground="#6B7B83").grid(
@@ -2700,6 +2861,7 @@ class App(tk.Tk):
         self.ap_zeigen.set(e.get("ansprechpartner_zeigen", "1") == "1")
         self.girocode.set(e.get("girocode", "1") == "1")
         self.etikett_var.set("untere Hälfte" if e.get("etikett_haelfte") == "unten" else "obere Hälfte")
+        self.dienst_var.set(e.get("versand_dienst") or "DHL")
         for k, w in self.e_texte.items():
             w.delete("1.0", "end")
             w.insert("1.0", e.get(k, ""))
@@ -2716,6 +2878,7 @@ class App(tk.Tk):
         w["ansprechpartner_zeigen"] = "1" if self.ap_zeigen.get() else "0"
         w["girocode"] = "1" if self.girocode.get() else "0"
         w["etikett_haelfte"] = "unten" if self.etikett_var.get() == "untere Hälfte" else "oben"
+        w["versand_dienst"] = self.dienst_var.get() or "DHL"
         for k, t in self.e_texte.items():
             w[k] = t.get("1.0", "end").rstrip()
         w["logo_modus"] = next((k for k, v in self.LOGO_TEXTE.items() if v == self.logo_var.get()), "kein")
@@ -2945,6 +3108,93 @@ class App(tk.Tk):
         except Exception as ex:
             return fehler(self, f"Das Update konnte nicht gestartet werden:\n{ex}\n\n"
                                 "Alternativ: Windows-Setup\\Setup.bat aus dem Update-Paket starten.")
+        self.beenden()
+
+    def e_sicherung_zurueck(self):
+        """Einzelplatz: eine Sicherung (daten_JJJJ-MM-TT.db) zurückholen. Fehlende Rechnungs-PDFs und Belege kommen aus dem
+        OneDrive-Ordner dazu. Der bisherige Stand wird vorher unter Sicherungen/vor_wiederherstellung_… abgelegt."""
+        import os
+        import shutil
+        import sqlite3
+        import time
+        from pathlib import Path
+        ez = fernzugriff.einzelplatz()
+        stempel = time.strftime("%Y-%m-%d_%H-%M")
+        if not ez:
+            return
+        daten = Path(ez["daten"])
+        od = next((Path(os.environ[k]) for k in ("OneDrive", "OneDriveConsumer", "OneDriveCommercial")
+                   if os.environ.get(k) and Path(os.environ[k]).is_dir()), None)
+        start = od / "3D-Druck-Verwaltung" / "Sicherungen" if od and (od / "3D-Druck-Verwaltung" / "Sicherungen").is_dir() \
+            else daten / "Sicherungen"
+        pfad = filedialog.askopenfilename(parent=self, title="Sicherung wählen (daten_JJJJ-MM-TT.db)", initialdir=str(start),
+                                          filetypes=[("Sicherung", "*.db")])
+        if not pfad:
+            return
+        try:
+            c = sqlite3.connect(f"file:{pfad}?mode=ro", uri=True)
+            ok = c.execute("PRAGMA integrity_check").fetchone()[0] == "ok" and \
+                c.execute("SELECT count(*) FROM sqlite_master WHERE name='rechnungen'").fetchone()[0] == 1
+            c.close()
+        except sqlite3.Error:
+            ok = False
+        if not ok:
+            return fehler(self, "Diese Datei ist keine gültige Sicherung der 3D-Druck-Verwaltung.")
+        if not messagebox.askyesno("Sicherung zurückholen",
+                                   f"Die aktuellen Daten werden durch die Sicherung\n{Path(pfad).name}\nersetzt.\n\n"
+                                   "Der jetzige Stand wird vorher aufgehoben (Sicherungen/vor_wiederherstellung_…). "
+                                   "Fehlende Rechnungs-PDFs und Belege werden aus dem OneDrive-Ordner ergänzt.\n\n"
+                                   "Danach schließt sich das Programm; beim nächsten Start mit den Benutzern und Passwörtern "
+                                   "der Sicherung anmelden. Fortfahren?", parent=self):
+            return
+        self.config(cursor="watch")
+        self.update_idletasks()
+        try:
+            try:
+                self.db.server_beenden()
+            except Exception:
+                pass
+            for _ in range(40):   # warten, bis der Server die Datenbank freigegeben hat
+                time.sleep(0.25)
+                try:
+                    fernzugriff._anfrage(f"http://127.0.0.1:{int(ez.get('port', 8080))}/api/status", timeout=0.5)
+                except Exception:
+                    break
+            time.sleep(1)
+            db_datei = daten / "daten.db"
+            (daten / "Sicherungen").mkdir(exist_ok=True)
+            if db_datei.exists():
+                q = sqlite3.connect(db_datei)
+                z = sqlite3.connect(daten / "Sicherungen" / f"vor_wiederherstellung_{stempel}.db")
+                with z:
+                    q.backup(z)
+                z.close()
+                q.close()
+            for endung in ("", "-wal", "-shm"):
+                (daten / f"daten.db{endung}").unlink(missing_ok=True)
+            shutil.copy2(pfad, db_datei)
+            ergaenzt = 0
+            if od:
+                for von, nach in ((od / "3D-Druck-Verwaltung" / "Rechnungen", daten / "Rechnungsarchiv"),
+                                  (od / "3D-Druck-Verwaltung" / "Belege", daten / "Belege")):
+                    if von.is_dir():
+                        for f in von.rglob("*"):
+                            ziel = nach / f.relative_to(von)
+                            if f.is_file() and not ziel.exists():
+                                ziel.parent.mkdir(parents=True, exist_ok=True)
+                                shutil.copy2(f, ziel)
+                                ergaenzt += 1
+            fernzugriff.einzelplatz_server_starten(ez)
+        except Exception as ex:
+            self.config(cursor="")
+            return fehler(self, f"Zurückholen fehlgeschlagen:\n{ex}\n\nDer vorherige Stand liegt unter Sicherungen/vor_wiederherstellung_{stempel}.db.")
+        self.config(cursor="")
+        try:
+            fernzugriff.konfig_pfad().unlink()   # Anmeldung gehört zur alten Datenbank
+        except OSError:
+            pass
+        messagebox.showinfo("Zurückgeholt", f"Die Sicherung ist eingespielt ({ergaenzt} Dateien ergänzt).\n\n"
+                                            "Das Programm schließt sich jetzt. Beim nächsten Start bitte neu anmelden.", parent=self)
         self.beenden()
 
     def e_update_einspielen(self):

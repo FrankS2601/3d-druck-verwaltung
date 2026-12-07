@@ -36,21 +36,22 @@ import erechnung  # noqa: E402
 import doku  # noqa: E402
 import drucker  # noqa: E402
 
-VERSION = "3.14"
+VERSION = "3.16"
 WEB = HIER / "web"
-MIME = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8",
+MIME = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".mjs": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8",
         ".png": "image/png", ".webmanifest": "application/manifest+json", ".ico": "image/x-icon", ".svg": "image/svg+xml"}
 
 # Methoden der Datenbank, die Web-App und Windows-Programm aufrufen dürfen
 LESEND = {"einstellungen", "kunden", "kunde", "naechste_nr", "materialien", "material", "kalkuliere", "rechnungen",
           "rechnung", "positionen", "naechste_rechnungsnr", "statistik", "ausgaben", "ausgabe", "jahre", "bericht_daten",
           "kategorien", "zahlungen", "mahnungen", "mahnung", "angebote", "angebot", "angebot_positionen", "naechste_angebotsnr",
-          "materialbuchungen", "kunde_loeschbar", "dhl_daten"}
+          "materialbuchungen", "kunde_loeschbar", "dhl_daten", "versand_daten"}
 SCHREIBEND = {"speichere_einstellungen", "speichere_kunde", "loesche_kunde", "speichere_material", "spulen_nachkaufen",
               "loesche_material", "speichere_rechnung", "setze_status", "loesche_rechnung", "speichere_ausgabe",
               "loesche_ausgabe", "zahlung_erfassen", "zahlung_loeschen", "stornieren", "mahnung_erstellen", "mahnung_versendet",
               "speichere_angebot", "setze_angebot_status", "loesche_angebot", "angebot_in_rechnung", "materialbuchung",
-              "bestand_korrigieren", "materialkauf", "kunde_anonymisieren", "importieren"}
+              "bestand_korrigieren", "materialkauf", "kunde_anonymisieren", "importieren", "versand_speichern",
+              "versand_etikett_entfernen"}
 NUR_INHABER = {"speichere_einstellungen", "stornieren", "zahlung_loeschen", "kunde_anonymisieren", "importieren", "neu_beginnen"}
 ROLLEN = ["Inhaber", "Mitarbeiter", "Nur ansehen"]
 schreib_sperre = threading.Lock()
@@ -291,6 +292,14 @@ def protokolliere_aenderung(db, wer, methode, args, vorher, ergebnis):
     elif methode == "stornieren" and vorher:
         schreibe_protokoll(con, wer, "Rechnung storniert", vorher["nr"], f"Stornorechnung {ergebnis}, {kern.euro(vorher['brutto'])}"
                            + (f", Grund: {args[1]}" if len(args) > 1 and args[1] else ""))
+    elif methode == "versand_speichern":
+        r = db.rechnung(int(args[0]))
+        alt = ergebnis.get("vorher") or {}
+        if (alt.get("dienst"), alt.get("sendungsnummer") or "") != (ergebnis["dienst"], ergebnis["sendungsnummer"]):
+            schreibe_protokoll(con, wer, "Versand erfasst", r["nr"],
+                               f"{ergebnis['dienst']}" + (f", Sendungsnummer {ergebnis['sendungsnummer']}" if ergebnis["sendungsnummer"] else ""))
+    elif methode == "versand_etikett_entfernen" and ergebnis.get("entfernt"):
+        schreibe_protokoll(con, wer, "Paketschein entfernt", db.rechnung(int(args[0]))["nr"])
     elif methode == "mahnung_erstellen":
         m = db.mahnung(ergebnis)
         r = zeile(db.rechnung(m["rechnung_id"]))
@@ -481,13 +490,14 @@ def systemstatus():
     warnungen = []
     s = st["sicherung"]
     if not s:
-        warnungen.append("Es wurde noch keine Sicherung nach OneDrive erstellt (OneDrive einrichten, siehe Anleitung).")
+        warnungen.append("Es wurde noch keine Sicherung erstellt." + (" Sie startet etwa zwei Minuten nach dem Programmstart."
+                         if EINZELPLATZ else " (OneDrive einrichten, siehe Anleitung)."))
     elif not s.get("ok"):
         warnungen.append(f"Die letzte Sicherung ist fehlgeschlagen ({s.get('zeit', '')}): {s.get('meldung', 'unbekannter Fehler')}")
     elif s.get("alter_stunden", 0) > 36:
         warnungen.append(f"Die letzte erfolgreiche OneDrive-Sicherung ist {int(s['alter_stunden'] // 24)} Tag(e) alt ({s.get('zeit')}).")
     if frei < 1e9:
-        warnungen.append(f"Auf dem Raspberry Pi ist nur noch {st['speicher_frei_gb']} GB Speicher frei.")
+        warnungen.append(f"Auf dem {'PC' if EINZELPLATZ else 'Raspberry Pi'} ist nur noch {st['speicher_frei_gb']} GB Speicher frei.")
     st["warnungen"] = warnungen
     return st
 
@@ -545,6 +555,130 @@ def neue_db():
 # --------------------------------------------------------------------------
 PORTS = {"http": 8080, "https": None}
 START = time.time()
+EINZELPLATZ = False   # True: Server läuft auf dem Windows-PC selbst (ohne Raspberry Pi), siehe --einzelplatz
+SRV = None
+
+
+# --------------------------------------------------------------------------
+# Einzelplatz (ohne Raspberry Pi): Sicherung in den OneDrive-Ordner des PCs
+# --------------------------------------------------------------------------
+
+def onedrive_ordner():
+    """Der von OneDrive synchronisierte Ordner auf diesem PC – oder None."""
+    for k in ("OneDrive", "OneDriveConsumer", "OneDriveCommercial"):
+        v = os.environ.get(k)
+        if v and Path(v).is_dir():
+            return Path(v)
+    return None
+
+
+def _spiegeln(quelle, ziel, nur_neue=True):
+    """Dateien aus quelle nach ziel kopieren (Unterordner inklusive). Löscht nie etwas. Gibt die Anzahl zurück."""
+    import shutil
+    n = 0
+    if not quelle.is_dir():
+        return 0
+    for f in quelle.rglob("*"):
+        if not f.is_file():
+            continue
+        z = ziel / f.relative_to(quelle)
+        if z.exists() and (nur_neue or z.stat().st_size == f.stat().st_size):
+            continue
+        z.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(f, z)
+        n += 1
+    return n
+
+
+def _sicherung_status(ok, meldung):
+    f = kern.daten_ordner() / "sicherung_status.json"
+    neu = {"ok": ok, "zeit": dt.datetime.now().strftime("%d.%m.%Y %H:%M"), "zeitstempel": int(time.time()), "meldung": meldung}
+    if not ok:
+        try:   # Zeitpunkt der letzten erfolgreichen Sicherung behalten
+            alt = json.loads(f.read_text(encoding="utf-8"))
+            if alt.get("ok"):
+                neu["letzte_ok"], neu["letzte_ok_zeitstempel"] = alt.get("zeit"), alt.get("zeitstempel")
+            elif alt.get("letzte_ok"):
+                neu["letzte_ok"], neu["letzte_ok_zeitstempel"] = alt["letzte_ok"], alt.get("letzte_ok_zeitstempel")
+        except (OSError, ValueError):
+            pass
+    tmp = f.with_suffix(".teil")
+    tmp.write_text(json.dumps(neu), encoding="utf-8")
+    os.replace(tmp, f)
+    if ok:
+        (kern.daten_ordner() / "letzte_onedrive_sicherung.txt").write_text(neu["zeit"], encoding="utf-8")
+    log(("Sicherung: " if ok else "Sicherung FEHLGESCHLAGEN: ") + meldung)
+    return ok
+
+
+def sicherung_einzelplatz():
+    """Tägliche Sicherung ohne Pi: Datenbank-Kopie (geprüft) nach Sicherungen/, dazu Kopie in den OneDrive-Ordner
+    (Unterordner 3D-Druck-Verwaltung). OneDrive lädt sie dann selbst hoch. Rechnungs-PDFs und Belege werden ergänzt."""
+    import shutil
+    daten = kern.daten_ordner()
+    lokal = daten / "Sicherungen"
+    lokal.mkdir(exist_ok=True)
+    datei = lokal / f"daten_{dt.date.today().isoformat()}.db"
+    tmp = datei.with_suffix(".teil")
+    try:
+        quelle = sqlite3.connect(daten / "daten.db")
+        ziel = sqlite3.connect(tmp)
+        with ziel:
+            quelle.backup(ziel)
+        pruefung = ziel.execute("PRAGMA integrity_check").fetchone()[0]
+        leer = ziel.execute("SELECT (SELECT count(*) FROM kunden)+(SELECT count(*) FROM rechnungen)+(SELECT count(*) FROM angebote)"
+                            "+(SELECT count(*) FROM ausgaben)+(SELECT count(*) FROM einstellungen WHERE schluessel='firma' "
+                            "AND trim(coalesce(wert,''))<>'')").fetchone()[0] == 0
+        ziel.close()
+        quelle.close()
+        if pruefung != "ok":
+            tmp.unlink(missing_ok=True)
+            return _sicherung_status(False, "Die Datenbank-Prüfung ist fehlgeschlagen – bitte die Anleitung (Einzelplatz, Sicherung) lesen.")
+        os.replace(tmp, datei)
+        for alt in sorted(lokal.glob("daten_*.db"))[:-30]:
+            alt.unlink(missing_ok=True)
+    except (sqlite3.Error, OSError) as ex:
+        tmp.unlink(missing_ok=True)
+        return _sicherung_status(False, f"Lokale Sicherung nicht möglich: {ex}")
+    od = onedrive_ordner()
+    if not od:
+        return _sicherung_status(False, "OneDrive ist auf diesem PC nicht eingerichtet – die Sicherung liegt nur lokal "
+                                        f"({lokal}). Bitte OneDrive anmelden.")
+    z = od / "3D-Druck-Verwaltung"
+    try:
+        (z / "Sicherungen").mkdir(parents=True, exist_ok=True)
+        if leer and any((z / "Sicherungen").glob("daten_*.db")):
+            # Frisch installiert, noch leer: die echten Sicherungen in OneDrive nicht überschreiben
+            n = 0
+            meldung = "Datenbank noch leer – Sicherungen im OneDrive-Ordner nicht überschrieben (zum Zurückholen: Einstellungen → Sicherung zurückholen)"
+        else:
+            shutil.copy2(datei, z / "Sicherungen" / datei.name)
+            n = 1
+            meldung = f"Sicherung in den OneDrive-Ordner: {datei.name}"
+        n += _spiegeln(daten / "Rechnungsarchiv", z / "Rechnungen") + _spiegeln(daten / "Belege", z / "Belege", nur_neue=False)
+    except OSError as ex:
+        return _sicherung_status(False, f"Kopieren in den OneDrive-Ordner fehlgeschlagen: {ex}")
+    return _sicherung_status(True, meldung)
+
+
+def sicherungs_takt():
+    """Einzelplatz: einmal täglich sichern (kurz nach dem Start, danach alle 30 Minuten nachsehen)."""
+    time.sleep(90)
+    while True:
+        try:
+            st = json.loads((kern.daten_ordner() / "sicherung_status.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            st = {}
+        zuletzt = st.get("zeitstempel") if st.get("ok") else st.get("letzte_ok_zeitstempel")
+        if not zuletzt or dt.date.fromtimestamp(zuletzt) < dt.date.today():
+            if not st.get("ok") and st.get("zeitstempel") and time.time() - st["zeitstempel"] < 3 * 3600 and zuletzt:
+                pass   # nach einem Fehler nicht im 30-Minuten-Takt wiederholen
+            else:
+                try:
+                    sicherung_einzelplatz()
+                except Exception as ex:   # niemals den Server mitreißen
+                    log(f"Sicherung: unerwarteter Fehler {ex!r}")
+        time.sleep(1800)
 
 
 def _lies(pfad, standard=None):
@@ -577,10 +711,12 @@ def anzeige_daten():
         d["ram_belegt_prozent"] = None
     try:
         d["last"] = round(os.getloadavg()[0], 2)
-    except OSError:
+    except (OSError, AttributeError):   # Windows kennt keine Systemlast
         d["last"] = None
     # Drosselung wegen Unterspannung/Hitze (nur Raspberry Pi)
     try:
+        if os.name == "nt":
+            raise OSError("kein Raspberry Pi")
         r = subprocess.run(["vcgencmd", "get_throttled"], capture_output=True, text=True, timeout=3).stdout
         wert = int(r.strip().split("=")[1], 16)
         d["unterspannung"] = bool(wert & 0x1)
@@ -589,7 +725,10 @@ def anzeige_daten():
     except (OSError, ValueError, IndexError, subprocess.SubprocessError):
         d["unterspannung"] = d["unterspannung_seit_start"] = d["gedrosselt"] = None
     try:
-        ips = subprocess.run(["hostname", "-I"], capture_output=True, text=True, timeout=3).stdout.split()
+        if os.name == "nt":   # Windows (Einzelplatz): „hostname -I“ gibt es dort nicht
+            ips = sorted({ai[4][0] for ai in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET)})
+        else:
+            ips = subprocess.run(["hostname", "-I"], capture_output=True, text=True, timeout=3).stdout.split()
     except (OSError, subprocess.SubprocessError):
         ips = []
     d["name"] = socket.gethostname()
@@ -832,7 +971,8 @@ def neu_beginnen(db, ich, d):
     with bk:
         db.con.backup(bk)
     bk.close()
-    for quelle, ziel in ((archiv_ordner(), "Rechnungsarchiv"), (belege_ordner(), "Belege")):
+    for quelle, ziel in ((archiv_ordner(), "Rechnungsarchiv"), (belege_ordner(), "Belege"),
+                         (kern.versand_ordner(), "Versandetiketten")):
         if quelle.exists() and any(quelle.iterdir()):
             quelle.replace(ordner / ziel)
             quelle.mkdir(parents=True, exist_ok=True)
@@ -869,7 +1009,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(code)
         self.send_header("Content-Type", typ)
         self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
+        if "Cache-Control" not in (kopf or {}):
+            self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "no-referrer")
         for k, v in (kopf or {}).items():
@@ -942,7 +1083,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.senden(200, anzeige_fuer(ich))
             if pfad == "/api/status":
                 return self.senden(200, {"ok": True, "version": VERSION, "angemeldet": bool(self.angemeldeter_benutzer()),
-                                         "windows_version": windows_paket_version()})
+                                         "windows_version": "" if EINZELPLATZ else windows_paket_version(),
+                                         "einzelplatz": EINZELPLATZ})
             if pfad.startswith("/api/"):
                 ich = self.angemeldeter_benutzer()
                 if not ich:
@@ -1009,7 +1151,9 @@ class Handler(BaseHTTPRequestHandler):
         datei = (WEB / pfad.lstrip("/")).resolve()
         if WEB.resolve() not in datei.parents or not datei.is_file():
             return self.senden(404, "Nicht gefunden", "text/plain; charset=utf-8")
-        self.senden(200, datei.read_bytes(), MIME.get(datei.suffix, "application/octet-stream"))
+        # PDF-Anzeige (pdf.js, gut 1,8 MB) darf das iPad zwischenspeichern; alles andere immer frisch
+        kopf = {"Cache-Control": "public, max-age=604800"} if pfad.startswith("/pdfjs/") else None
+        self.senden(200, datei.read_bytes(), MIME.get(datei.suffix, "application/octet-stream"), kopf)
 
     def beleg_pdf(self, art, teil):
         try:
@@ -1161,6 +1305,57 @@ class Handler(BaseHTTPRequestHandler):
                 db.con.close()
         self.senden(200, {"ok": True, "datei": rel})
 
+    def versand_etikett_hochladen(self, teil, ich):
+        """Paketschein (PDF/PNG/JPG), den man bei DHL, Hermes oder DPD gekauft hat, zur Rechnung legen.
+        Er wird danach auf die Etikett-Hälfte des A4-Versandblatts gesetzt."""
+        if ich["rolle"] not in ("Inhaber", "Mitarbeiter"):
+            return self.fehler(403, "Dafür fehlt dir die Berechtigung.")
+        try:
+            rid = int(teil)
+        except ValueError:
+            return self.fehler(404, "Unbekannte Rechnung.")
+        q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+        dienst = (q.get("dienst") or [""])[0] or None
+        ausschnitt = (q.get("ausschnitt") or ["auto"])[0]
+        n = int(self.headers.get("Content-Length") or 0)
+        if n <= 0 or n > kern.ETIKETT_MAX:
+            return self.fehler(400, "Die Datei ist leer oder größer als 15 MB.")
+        daten = self.rfile.read(n)
+        try:
+            endung = kern.etikett_typ_pruefen(daten, self.headers.get("Content-Type"))
+        except ValueError as ex:
+            return self.fehler(400, str(ex))
+        with schreib_sperre:
+            db = neue_db()
+            db.benutzer = ich["anzeigename"]
+            try:
+                r = db.rechnung(rid)
+                if not r:
+                    return self.fehler(404, "Unbekannte Rechnung.")
+                ordner = kern.versand_ordner()
+                name = f"{re.sub(r'[^A-Za-z0-9_-]', '_', r['nr'])}_{dt.datetime.now():%Y%m%d-%H%M%S}{endung}"
+                ziel = ordner / name
+                tmp = ziel.with_suffix(".tmp")
+                tmp.write_bytes(daten)
+                tmp.replace(ziel)
+                try:
+                    belege_pdf.etikett_bild(ziel, ausschnitt if ausschnitt in kern.ETIKETT_AUSSCHNITTE else "auto")  # lesbar?
+                    alt = db.sendung(rid) or {}
+                    db.versand_speichern(rid, dienst or alt.get("dienst") or db.einstellungen().get("versand_dienst") or "DHL",
+                                         alt.get("sendungsnummer") or "", ausschnitt)
+                    vorher = db.versand_etikett_setzen(rid, name)
+                except ValueError as ex:
+                    ziel.unlink(missing_ok=True)
+                    return self.fehler(400, str(ex))
+                if vorher and vorher != name:
+                    (ordner / vorher).unlink(missing_ok=True)
+                schreibe_protokoll(db.con, ich["anzeigename"], "Paketschein eingelesen", r["nr"],
+                                   f"{db.sendung(rid)['dienst']}, {kern.ETIKETT_AUSSCHNITTE.get(ausschnitt, ausschnitt)}")
+                db.con.commit()
+            finally:
+                db.con.close()
+        self.senden(200, {"ok": True})
+
     def sicherung(self, ich):
         db = neue_db()
         try:
@@ -1183,6 +1378,8 @@ class Handler(BaseHTTPRequestHandler):
         druckverwaltung-update (root), der auf die Datei auftrag.json wartet – der Server selbst hat keine Admin-Rechte."""
         if ich["rolle"] != "Inhaber":
             return self.fehler(403, "Updates darf nur der Inhaber einspielen.")
+        if EINZELPLATZ:
+            return self.fehler(400, "Ohne Raspberry Pi wird eine neue Version einfach mit Setup.bat aus dem neuen Paket installiert.")
         n = int(self.headers.get("Content-Length") or 0)
         if n <= 0 or n > kern.UPDATE_MAX:
             return self.fehler(400, "Die Datei ist leer oder zu groß.")
@@ -1239,6 +1436,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.rpc(ich)
             if pfad.startswith("/api/beleg/"):
                 return self.beleg_hochladen(pfad[len("/api/beleg/"):], ich)
+            if pfad.startswith("/api/versand_etikett/"):
+                return self.versand_etikett_hochladen(pfad[len("/api/versand_etikett/"):], ich)
             if pfad == "/api/3mf_lesen":
                 # Bambu-Studio-Datei lesen (nur zum Ausfüllen einer Rechnungsposition – gespeichert wird nichts)
                 if ich["rolle"] not in ("Inhaber", "Mitarbeiter"):
@@ -1261,6 +1460,13 @@ class Handler(BaseHTTPRequestHandler):
                     pl["material_id"] = kern.material_vorschlag(mats, f.get("typ"), f.get("farbe"))
                     pl["zeit"] = kern.druckzeit_text(pl["minuten"])
                 return self.senden(200, d)
+            if pfad == "/api/server_beenden":
+                # Einzelplatz: Server für die Wiederherstellung einer Sicherung anhalten (nur am PC selbst, nur Inhaber)
+                if not EINZELPLATZ or self.client_address[0] not in ("127.0.0.1", "::1") or ich["rolle"] != "Inhaber":
+                    return self.fehler(403, "Nicht erlaubt.")
+                self.senden(200, {"ok": True})
+                threading.Thread(target=lambda: (time.sleep(0.5), SRV.shutdown()), daemon=True).start()
+                return
             if pfad == "/api/update_hochladen":
                 return self.update_hochladen(ich)
             if pfad == "/api/erechnung_lesen":
@@ -1384,6 +1590,8 @@ class Handler(BaseHTTPRequestHandler):
                         log(f"Archivieren fehlgeschlagen ({art} {bid}): {ex}")
             else:
                 ergebnis = getattr(db, methode)(*args)
+            if methode == "versand_speichern":
+                ergebnis = {k: v for k, v in ergebnis.items() if k != "vorher"}
             self.senden(200, {"ergebnis": nach_json(ergebnis)})
         except (ValueError, TypeError, KeyError) as ex:
             self.fehler(400, str(ex) or "Ungültige Eingabe.")
@@ -1441,7 +1649,16 @@ def main():
     ap.add_argument("--hat-konto", action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("--archivieren", action="store_true", help="Fehlende PDFs verschickter Rechnungen ins Archiv legen")
     ap.add_argument("--https-port", type=int, default=int(os.environ.get("DRUCKVERWALTUNG_HTTPS_PORT", 8443)))
+    ap.add_argument("--einzelplatz", action="store_true", help="Ohne Raspberry Pi: läuft auf dem PC, sichert in den OneDrive-Ordner")
+    ap.add_argument("--im-netz", action="store_true", help="Einzelplatz: auch für iPad/Handy im Heimnetz erreichbar machen")
+    ap.add_argument("--daten", help="Datenordner (statt DRUCKVERWALTUNG_DATEN)")
     a = ap.parse_args()
+    if a.daten:
+        os.environ["DRUCKVERWALTUNG_DATEN"] = a.daten
+    global EINZELPLATZ, SRV
+    EINZELPLATZ = a.einzelplatz
+    if EINZELPLATZ and sys.stdout is None:   # pythonw.exe hat keine Konsole: Meldungen in eine Logdatei
+        sys.stdout = sys.stderr = open(kern.daten_ordner() / "server.log", "a", encoding="utf-8", buffering=1)
     if a.konto or a.passwort_setzen:
         return konto_einrichten()
     kern.oeffne_db(init=True).con.close()  # Tabellen anlegen bzw. aktualisieren
@@ -1458,8 +1675,13 @@ def main():
     global PARK
     PARK = drucker.Druckerpark(kern.daten_ordner(), log)
     PORTS["http"] = a.port
-    srv = ThreadingHTTPServer(("0.0.0.0", a.port), Handler)
+    adresse = "127.0.0.1" if EINZELPLATZ and not a.im_netz else "0.0.0.0"
+    srv = ThreadingHTTPServer((adresse, a.port), Handler)
     srv.daemon_threads = True
+    SRV = srv
+    if EINZELPLATZ:
+        log(f"Einzelplatz-Modus ({'auch im Heimnetz erreichbar' if a.im_netz else 'nur auf diesem PC'})")
+        threading.Thread(target=sicherungs_takt, daemon=True).start()
     log(f"3D-Druck-Verwaltung {VERSION} läuft auf Port {a.port}, Daten: {kern.daten_ordner()}")
     tls = kern.daten_ordner() / "tls"
     if (tls / "server.crt").exists() and (tls / "server.key").exists():

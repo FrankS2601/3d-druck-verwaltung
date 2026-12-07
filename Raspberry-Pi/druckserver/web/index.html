@@ -219,6 +219,14 @@ button.st-kpi:hover{background:var(--surface-2)}
 @media (max-width:900px){.st-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.st-spalten{grid-template-columns:minmax(0,1fr)}}
 @media (max-width:480px){.st-hero h1{font-size:24px}.st-kpi b{font-size:21px}.st-kpi{padding:12px}.st-todo .row{grid-template-columns:auto minmax(0,1fr)}.st-todo .titel,.st-todo .unter{white-space:normal}.st-todo .aktion{grid-column:2;font-size:13px}}
 [hidden]{display:none!important}
+/* Eigene PDF-Ansicht (Web-App auf dem Home-Bildschirm hat keine Zurück-Taste) */
+.pdfv{position:fixed;inset:0;z-index:200;display:flex;flex-direction:column;background:var(--surface-2)}
+.pdfv-kopf{display:flex;align-items:center;gap:8px;padding:calc(8px + env(safe-area-inset-top,0px)) max(12px,env(safe-area-inset-right,0px)) 8px max(12px,env(safe-area-inset-left,0px));background:var(--surface);border-bottom:1px solid var(--line)}
+.pdfv-kopf b{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:center;font-weight:600}
+.pdfv-seiten{flex:1;overflow:auto;-webkit-overflow-scrolling:touch;padding:12px max(12px,env(safe-area-inset-left,0px)) calc(24px + env(safe-area-inset-bottom,0px));display:flex;flex-direction:column;align-items:center;gap:12px}
+.pdfv-seiten canvas,.pdfv-seiten img{display:block;width:100%;max-width:900px;height:auto;background:#fff;box-shadow:0 2px 10px rgba(0,0,0,.18)}
+.pdfv-seiten iframe{width:100%;max-width:900px;flex:1;min-height:80vh;border:0;background:#fff}
+.pdfv-info{color:var(--muted);padding:40px 16px;text-align:center}
 html{background:var(--bg)}
 body{margin:0}
 .login{min-height:100vh;display:grid;place-items:center;padding:16px}
@@ -352,7 +360,7 @@ async function laden() {
     rpc("kategorien"), rpc("jahre"), rpc("ausgaben", S.ajahr, ""), rpc("angebote", "Alle", ""), rpc("konstanten"),
     rpc("systemstatus").catch(() => null)]);
   Object.assign(S, { e, kunden, material, rechnungen, stat, ich, kategorien, jahre, ausgaben, angebote, konst, sys });
-  if (!S.version) fetch("/api/status").then(r => r.json()).then(d => { S.version = d.version; }).catch(() => {});
+  if (!S.version) fetch("/api/status").then(r => r.json()).then(d => { S.version = d.version; S.einzelplatz = !!d.einzelplatz; }).catch(() => {});
   render();
 }
 async function neuLaden() { try { await laden(); } catch (e) { if (!(e instanceof NichtAngemeldet)) fehler(e); } }
@@ -815,9 +823,93 @@ function kundenAuswahl(kundeId, nurLesen) {
       ${nurLesen ? "" : `<button class="btn" id="r_nk">+ Kunde</button>`}</div>
     ${kunde ? `<small>${esc([kunde.ansprechpartner, kunde.strasse, [kunde.plz, kunde.ort].filter(Boolean).join(" "), kunde.email].filter(Boolean).join(" · "))}${kunde.erechnung ? " · E-Rechnung" : ""}</small>` : ""}</div>`;
 }
+/* Als App auf dem Home-Bildschirm gibt es keine Zurück-Taste: PDFs dann in einer eigenen Ansicht mit „Zurück“ zeigen */
+const imApp = () => !!(navigator.standalone || window.matchMedia?.("(display-mode: standalone)").matches);
 function pdfOeffnen(url, fenster) {
+  if (imApp()) { try { fenster?.close(); } catch (e) {} return pdfAnsicht(url); }
   if (fenster) fenster.location = url; else window.open(url, "_blank") || (location.href = url);
 }
+let pdfjsLaden = null;
+async function pdfAnsicht(url, titel) {
+  const name = decodeURIComponent(url.split("?")[0].split("/").pop() || "Dokument");
+  const v = document.createElement("div");
+  v.className = "pdfv";
+  v.innerHTML = `<div class="pdfv-kopf"><button class="btn" data-z>‹ Zurück</button><b></b><button class="btn" data-t hidden>Teilen / Drucken</button></div>
+    <div class="pdfv-seiten"><div class="pdfv-info">Wird geladen …</div></div>`;
+  $("b", v).textContent = titel || name.replace(/\.pdf$/i, "");
+  document.body.appendChild(v);
+  const seiten = $(".pdfv-seiten", v), info = $(".pdfv-info", v);
+  let blobUrl = null, aufgeraeumt = false;
+  const aufraeumen = () => {
+    if (aufgeraeumt) return false; aufgeraeumt = true;
+    v.remove(); if (blobUrl) URL.revokeObjectURL(blobUrl);
+    document.removeEventListener("keydown", taste, true); window.removeEventListener("popstate", zurueckGeste);
+    return true;
+  };
+  const schliessen = () => { if (aufraeumen() && history.state?.pdfv) history.back(); };   // Knopf / Esc
+  const zurueckGeste = () => aufraeumen();                                                  // Wischen / Browser-Zurück
+  const taste = e => { if (e.key === "Escape") { e.stopPropagation(); schliessen(); } };
+  document.addEventListener("keydown", taste, true);
+  try { history.pushState({ pdfv: 1 }, ""); } catch (e) {}
+  window.addEventListener("popstate", zurueckGeste);
+  $("[data-z]", v).addEventListener("click", schliessen);
+  let antwort, blob;
+  try {
+    antwort = await fetch(url, { credentials: "same-origin" });
+    blob = await antwort.blob();
+    if (!antwort.ok) { let t = ""; try { t = JSON.parse(await blob.text()).fehler; } catch (e) {} throw new Error(t || `Fehler ${antwort.status}`); }
+  } catch (e) { info.textContent = "Das Dokument konnte nicht geladen werden: " + (e.message || e); return; }
+  if (aufgeraeumt) return;
+  const typ = (antwort.headers.get("Content-Type") || blob.type || "").split(";")[0];
+  const cd = antwort.headers.get("Content-Disposition") || "";
+  const dateiname = (cd.match(/filename\*=UTF-8''([^;]+)/i)?.[1] && decodeURIComponent(cd.match(/filename\*=UTF-8''([^;]+)/i)[1]))
+    || cd.match(/filename="?([^";]+)/i)?.[1] || (typ === "application/pdf" && !/\.pdf$/i.test(name) ? name + ".pdf" : name);
+  const datei = new File([blob], dateiname, { type: typ || "application/pdf" });
+  const tBtn = $("[data-t]", v);
+  if (navigator.canShare?.({ files: [datei] })) {
+    tBtn.hidden = false;
+    tBtn.addEventListener("click", () => navigator.share({ files: [datei], title: dateiname }).catch(() => {}));
+  }
+  blobUrl = URL.createObjectURL(blob);
+  if (typ.startsWith("image/")) {
+    const img = new Image(); img.alt = dateiname; img.src = blobUrl; info.replaceWith(img); return;
+  }
+  if (typ !== "application/pdf") { info.textContent = "Dieser Dateityp kann hier nicht angezeigt werden – mit „Teilen“ in einer anderen App öffnen."; return; }
+  try {
+    pdfjsLaden ||= import("/pdfjs/pdf.min.mjs").then(m => { m.GlobalWorkerOptions.workerSrc = "/pdfjs/pdf.worker.min.mjs"; return m; });
+    const pdfjs = await pdfjsLaden;
+    const doc = await pdfjs.getDocument({ data: new Uint8Array(await blob.arrayBuffer()), isEvalSupported: false }).promise;
+    info.remove();
+    const breite = () => Math.min(seiten.clientWidth - 24, 900);
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    for (let n = 1; n <= doc.numPages && !aufgeraeumt; n++) {
+      const seite = await doc.getPage(n);
+      const basis = seite.getViewport({ scale: 1 });
+      const vp = seite.getViewport({ scale: (breite() / basis.width) * dpr * 1.5 });   // etwas schärfer fürs Vergrößern
+      const c = document.createElement("canvas");
+      c.width = Math.floor(vp.width); c.height = Math.floor(vp.height);
+      c.setAttribute("aria-label", `Seite ${n} von ${doc.numPages}`);
+      seiten.appendChild(c);
+      await seite.render({ canvasContext: c.getContext("2d"), viewport: vp }).promise;
+    }
+    doc.destroy?.();
+  } catch (e) {
+    // Notlösung, falls die Anzeige-Bibliothek nicht lädt: eingebaute PDF-Anzeige von Safari
+    console.warn("pdf.js", e);
+    if (aufgeraeumt) return;
+    const f = document.createElement("iframe"); f.src = blobUrl; f.title = dateiname;
+    if (info.isConnected) info.replaceWith(f); else seiten.appendChild(f);
+  }
+}
+// Links auf Dokumente (PDF-Knöpfe, „Beleg ansehen“ …) in der App-Ansicht abfangen
+document.addEventListener("click", e => {
+  const a = e.target.closest?.("a[href]");
+  if (!a || !imApp() || e.defaultPrevented) return;
+  const h = a.getAttribute("href");
+  if (!/^\/api\/(dokument|beleg|auskunft|bericht|verfahrensdoku)/.test(h) || /\.csv(\?|$)/i.test(h)) return;
+  e.preventDefault();
+  pdfAnsicht(h, a.textContent.trim().replace(/\s*\(PDF\)$/, "").replace(/\s*(\(A4\)\s*)?öffnen$/, ""));
+}, true);
 
 /* ---------------- Rechnung ---------------- */
 async function rechnungEditor(id) {
@@ -925,7 +1017,7 @@ async function rechnungEditor(id) {
     h += `</div>`;
     if (!nurLesen) h += `<button class="btn" data-a="save">Speichern</button>`;
     if (r0 || sch) h += `<button class="btn" data-a="pdf">${st === "Storniert" ? "Rechnung PDF" : "PDF"}</button>`;
-    if ((r0 || sch) && st !== "Storniert") h += `<button class="btn" data-a="dhl" title="Versandetikett drucken und Adresse für die DHL-Onlinefrankierung kopieren">Versand</button>`;
+    if ((r0 || sch) && st !== "Storniert") h += `<button class="btn" data-a="dhl" title="Versand mit DHL, Hermes oder DPD: Adresse kopieren, Paketschein einlesen, Versandblatt drucken">Versand</button>`;
     if (st === "Entwurf" && sch) h += `<button class="btn primary" data-a="mail">Per E-Mail senden</button>`;
     if ((st === "Versendet" || st === "Bezahlt") && sch) h += `<button class="btn ${st === "Bezahlt" ? "primary" : ""}" data-a="mail">Erneut senden</button>`;
     if (st === "Versendet" && sch) h += `<button class="btn primary" data-a="bez">Voll bezahlt</button>`;
@@ -945,7 +1037,7 @@ async function rechnungEditor(id) {
       if (a === "save") { await speichern(); toast("Rechnung gespeichert"); b.close(); neuLaden(); }
       if (a === "dhl") { let ziel = rid; if (!nurLesen && (geaendert || !r0)) ziel = await speichern(); dhlBlatt(ziel); neuLaden(); }
       if (a === "pdf" || a === "mail") {
-        const fenster = a === "pdf" ? window.open("", "_blank") : null;   // sofort öffnen, sonst blockiert Safari
+        const fenster = a === "pdf" && !imApp() ? window.open("", "_blank") : null;   // sofort öffnen, sonst blockiert Safari
         let ziel = rid;
         if (!nurLesen && (geaendert || !r0)) ziel = await speichern();
         if (a === "pdf") pdfOeffnen(`/api/dokument/rechnung/${ziel}/Rechnung.pdf`, fenster);
@@ -1096,7 +1188,7 @@ async function angebotEditor(id) {
     try {
       if (x === "save") { await speichern(); toast("Angebot gespeichert"); b.close(); neuLaden(); }
       if (x === "pdf" || x === "mail") {
-        const fenster = x === "pdf" ? window.open("", "_blank") : null;
+        const fenster = x === "pdf" && !imApp() ? window.open("", "_blank") : null;
         let ziel = id;
         if (!nurLesen && (geaendert || !a0)) ziel = await speichern();
         if (x === "pdf") pdfOeffnen(`/api/dokument/angebot/${ziel}/Angebot.pdf`, fenster);
@@ -1119,18 +1211,77 @@ async function angebotEditor(id) {
 /* ---------------- Versand (Rechnung, Angebot, Stornorechnung, Mahnung) ---------------- */
 async function dhlBlatt(rid) {
   let d;
-  try { d = await rpc("dhl_daten", rid); } catch (e) { return fehler(e); }
+  try { d = await rpc("versand_daten", rid); } catch (e) { return fehler(e); }
+  const darf = kann("schreiben");
   const b = blatt({ titel: `Versand – Rechnung ${d.rechnung}`, schmal: true });
   const zeilen = [["Name / Firma", d.name], ["Adresszusatz (z. Hd.)", d.zusatz], ["Straße", d.strasse], ["Hausnummer", d.hausnr],
                   ["PLZ", d.plz], ["Ort", d.ort]];
+  const dienst = () => d.dienste.find(x => x.name === d.dienst) || d.dienste[0];
   b.body.innerHTML = `
-    <div class="bar" style="margin:0 0 6px"><a class="btn primary" href="/api/dokument/versand/${rid}/Versandetikett.pdf" target="_blank" rel="noopener">Versandetikett (A4) öffnen</a>
-      <a class="btn" href="https://www.dhl.de/de/privatkunden/pakete-versenden/online-frankieren.html" target="_blank" rel="noopener">DHL Online-Frankierung</a></div>
-    <p class="muted">Für DHL: Feld für Feld kopieren und in der Onlinefrankierung einfügen.${d.hausnr ? "" : " <b>Hausnummer nicht erkannt</b> – bitte die Straße beim Kunden prüfen."}</p>
+    <div class="field"><span>Paketdienst</span><div class="seg" role="group" aria-label="Paketdienst">${d.dienste.map(x =>
+      `<button data-d="${esc(x.name)}" aria-pressed="${x.name === d.dienst}" ${darf ? "" : "disabled"}>${esc(x.name)}</button>`).join("")}</div></div>
+    <h3 class="sub">1. Paketschein kaufen</h3>
+    <p class="muted">Feld für Feld kopieren und beim Paketdienst einfügen.${d.hausnr ? "" : " <b>Hausnummer nicht erkannt</b> – bitte die Straße beim Kunden prüfen."}</p>
+    <div class="bar" style="margin:0 0 6px"><a class="btn" id="v_link" target="_blank" rel="noopener"></a></div>
     ${zeilen.map(([l, v], i) => `<div class="field"><span>${l}</span><div class="copyline"><input id="dhl_${i}" readonly value="${esc(v || "")}"><button class="btn small" data-c="dhl_${i}" ${v ? "" : "disabled"}>Kopieren</button></div></div>`).join("")}
-    <p class="muted">Gedrucktes Gewicht laut Rechnung: <b>${d.gramm ? Number(d.gramm).toLocaleString("de-DE") + " g" : "–"}</b> – plus Verpackung.</p>`;
-  b.body.addEventListener("click", e => { const c = e.target.closest("[data-c]"); if (c) kopierFeld(b, $("#" + c.dataset.c, b.el)); });
-  b.foot.innerHTML = `<button class="btn primary" data-close>Fertig</button>`;
+    <p class="muted">Gedrucktes Gewicht laut Rechnung: <b>${d.gramm ? Number(d.gramm).toLocaleString("de-DE") + " g" : "–"}</b> – plus Verpackung.</p>
+    <h3 class="sub">2. Paketschein aufs Versandblatt (optional)</h3>
+    <p class="muted">Den gekauften Paketschein (PDF) hier einlesen – er kommt dann auf die Etikett-Hälfte des A4-Blatts, die andere Hälfte ist der Versandbeleg zum Abheften. Ohne Einlesen bleibt dort Platz zum Aufkleben.</p>
+    <div id="v_et"></div>
+    <h3 class="sub">3. Sendungsnummer</h3>
+    <div class="field"><span>Sendungsnummer (steht auf dem Paketschein)</span><div class="copyline"><input id="v_nr" value="${esc(d.sendungsnummer)}" autocomplete="off" autocapitalize="characters" ${darf ? "" : "readonly"}>${darf ? `<button class="btn small" data-a="nr">Speichern</button>` : ""}</div></div>
+    <div class="bar" id="v_verf" style="margin:0"></div>`;
+  const etikettZeigen = () => {
+    $("#v_et", b.el).innerHTML = d.etikett
+      ? `<div class="notice info">✓ ${esc(d.dienst)}-Paketschein ist eingelesen (Ausschnitt: ${esc((d.ausschnitte.find(a => a[0] === d.ausschnitt) || [, ""])[1])}).</div>
+         ${darf ? `<div class="bar" style="margin:0"><button class="btn" data-a="wahl">Anderen Schein einlesen</button><button class="btn" data-a="weg">Entfernen</button></div>` : ""}`
+      : (darf ? `<div class="field"><span>Welcher Teil der Seite ist der Paketschein?</span><select id="v_aus">${d.ausschnitte.map(([k, t]) => `<option value="${k}" ${k === d.ausschnitt ? "selected" : ""}>${esc(t)}</option>`).join("")}</select></div>
+         <div class="bar" style="margin:0"><button class="btn" data-a="wahl">Paketschein (PDF) wählen …</button></div>` : `<p class="muted">Kein Paketschein eingelesen.</p>`);
+    $("#v_et", b.el).insertAdjacentHTML("beforeend", `<input id="v_f" type="file" accept="application/pdf,image/png,image/jpeg,.pdf,.png,.jpg,.jpeg" hidden>`);
+  };
+  const kopfZeigen = () => {
+    const x = dienst();
+    $("#v_link", b.el).href = x.frankieren; $("#v_link", b.el).textContent = x.frankieren_text + " ↗";
+    b.el.querySelectorAll("[data-d]").forEach(t => t.setAttribute("aria-pressed", t.dataset.d === d.dienst));
+    $("#v_verf", b.el).innerHTML = d.verfolgen ? `<a class="btn" href="${esc(d.verfolgen)}" target="_blank" rel="noopener">Sendung verfolgen ↗</a>` : "";
+  };
+  const neu = async () => { Object.assign(d, await rpc("versand_daten", rid)); kopfZeigen(); etikettZeigen(); };
+  kopfZeigen(); etikettZeigen();
+  b.body.addEventListener("click", async e => {
+    const c = e.target.closest("[data-c]"); if (c) return kopierFeld(b, $("#" + c.dataset.c, b.el));
+    const t = e.target.closest("[data-d]");
+    if (t && darf && t.dataset.d !== d.dienst) {
+      if ((d.etikett || d.sendungsnummer) && !await bestaetigen(`Zu ${t.dataset.d} wechseln?`,
+          `Paketschein und Sendungsnummer von ${d.dienst} werden dabei entfernt.`, "Wechseln")) return;
+      try { await rpc("versand_speichern", rid, t.dataset.d, ""); await neu(); } catch (ex) { fehler(ex); }
+      return;
+    }
+    const a = e.target.closest("[data-a]")?.dataset.a;
+    if (a === "wahl") { if (!$("#v_aus", b.el)) { d.etikett = false; etikettZeigen(); } $("#v_f", b.el).click(); }
+    if (a === "weg") {
+      if (!await bestaetigen("Paketschein entfernen?", "Das Versandblatt hat danach wieder Platz zum Aufkleben.", "Entfernen")) return;
+      try { await rpc("versand_etikett_entfernen", rid); await neu(); toast("Paketschein entfernt"); } catch (ex) { fehler(ex); }
+    }
+    if (a === "nr") {
+      try { await rpc("versand_speichern", rid, d.dienst, $("#v_nr", b.el).value); await neu(); $("#v_nr", b.el).value = d.sendungsnummer; toast("Sendungsnummer gespeichert"); }
+      catch (ex) { fehler(ex); }
+    }
+  });
+  b.body.addEventListener("change", async e => {
+    if (e.target.id !== "v_f" || !e.target.files[0]) return;
+    const f = e.target.files[0];
+    const typ = f.type || (/\.pdf$/i.test(f.name) ? "application/pdf" : /\.png$/i.test(f.name) ? "image/png" : "image/jpeg");
+    const aus = $("#v_aus", b.el)?.value || d.ausschnitt || "auto";
+    toast("Paketschein wird eingelesen …");
+    try {
+      const res = await fetch(`/api/versand_etikett/${rid}?dienst=${encodeURIComponent(d.dienst)}&ausschnitt=${encodeURIComponent(aus)}`,
+                              { method: "POST", headers: { "Content-Type": typ }, body: f });
+      const r = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(r.fehler || "Der Paketschein konnte nicht eingelesen werden.");
+      await neu(); toast("Paketschein eingelesen – jetzt das Versandblatt öffnen");
+    } catch (ex) { fehler(ex); e.target.value = ""; }
+  });
+  b.foot.innerHTML = `<a class="btn primary" href="/api/dokument/versand/${rid}/Versandblatt.pdf" target="_blank" rel="noopener">Versandblatt (A4) öffnen</a><button class="btn" data-close>Fertig</button>`;
 }
 
 async function versandBlatt(art, bid) {
@@ -1220,7 +1371,7 @@ function viewEinstellungen(box) {
         `<label><input type="radio" name="s_logo" value="${v}" ${(s.logo_modus || "kein") === v ? "checked" : ""}>${typeof n === "number" ? `<img src="/api/logo/${n}.png" alt="">` : `<span class="ohne">${n === "" ? "—" : n === "?" ? "1 · 2 · 3" : "je Kunde"}</span>`}<span>${t}</span></label>`).join("")}</div></div>
     <div class="card"><h3>Bankverbindung</h3><div class="grid">${feld("s_bank", "Bank", s.bank)}${feld("s_iban", "IBAN", s.iban)}${feld("s_bic", "BIC", s.bic)}${feld("s_kontoinhaber", "Kontoinhaber", s.kontoinhaber, { ph: s.inhaber || "", hinweis: "Name genau wie bei der Bank – leer = Inhaber" })}</div>
       <label class="check" style="margin-top:10px"><input type="checkbox" id="s_girocode" ${s.girocode !== "0" ? "checked" : ""}><span><b>GiroCode (QR-Code zum Bezahlen) auf Rechnungen und Mahnungen</b><br><span class="muted">Der Kunde scannt ihn mit seiner Banking-App – Empfänger, IBAN, offener Betrag und Rechnungsnummer sind dann ausgefüllt. Nur bei gültiger IBAN; nicht auf Angeboten, Stornos und bezahlten Rechnungen.</span></span></label></div>
-    <div class="card"><h3>Versandetikett</h3><div class="grid">${feld("s_etikett_haelfte", "Klebeetikett auf dem A4-Bogen", s.etikett_haelfte || "oben", { werte: [["oben", "obere Hälfte"], ["unten", "untere Hälfte"]] })}</div>
+    <div class="card"><h3>Versandetikett</h3><div class="grid">${feld("s_etikett_haelfte", "Klebeetikett auf dem A4-Bogen", s.etikett_haelfte || "oben", { werte: [["oben", "obere Hälfte"], ["unten", "untere Hälfte"]] })}${feld("s_versand_dienst", "Paketdienst (Vorgabe im Versand-Fenster)", s.versand_dienst || "DHL", { werte: [["DHL", "DHL"], ["Hermes", "Hermes"], ["DPD", "DPD"]] })}</div>
       <p class="muted" style="margin:8px 0 0">Für A4-Bögen mit halbseitigem Etikett. Auf die andere Hälfte kommt der Versandbeleg zum Abheften (Positionen, Gewicht, Felder für Sendungsnummer und Porto).</p></div>
     <div class="card"><h3>Steuer und Zahlung</h3>
       <label class="check"><input type="checkbox" id="s_ku" ${s.ku === "1" ? "checked" : ""}><span><b>Kleinunternehmer nach § 19 UStG</b><br><span class="muted">Keine Umsatzsteuer, der Hinweis wird automatisch gedruckt.</span></span></label>
@@ -1268,7 +1419,7 @@ function viewEinstellungen(box) {
     <div class="card" id="dokuKarte"><h3>Dokumente fürs Finanzamt</h3>
       <p class="muted" style="margin:0 0 12px;font-size:14px">Die <b>Verfahrensdokumentation</b> beschreibt, wie Rechnungen, Zahlungen und Belege erfasst, gespeichert und gesichert werden (GoBD). Sie wird mit deinen aktuellen Einstellungen erzeugt – rot markierte Stellen bitte ergänzen, ausdrucken, unterschreiben und aufbewahren.</p>
       <div class="bar" style="margin:0"><a class="btn" href="/api/verfahrensdoku.pdf" target="_blank" rel="noopener">Verfahrensdokumentation (PDF)</a></div></div>
-    ${kann("einstellungen") ? `<div class="card"><h3>Update einspielen</h3>
+    ${kann("einstellungen") && !S.einzelplatz ? `<div class="card"><h3>Update einspielen</h3>
       <p class="muted" style="margin:0 0 12px;font-size:14px">Neue Version als ZIP-Datei (<b>3D-Druck-Verwaltung-Paket.zip</b>) hochladen. Der Pi sichert vorher die Datenbank, installiert das Update selbst und geht bei einem Fehler automatisch auf die alte Version zurück. Die PCs bieten das neue Programm danach beim nächsten Start an. Läuft gerade: <b>Version ${esc(S.version || "?")}</b>.</p>
       <div class="bar" style="margin:0"><button class="btn" id="updateHoch">Update einspielen …</button></div></div>` : ""}
     ${kann("einstellungen") ? `<div class="card"><h3>Testphase beenden – neu beginnen</h3>
@@ -1323,6 +1474,7 @@ function viewEinstellungen(box) {
       d.ansprechpartner_zeigen = $("#s_ap", box).checked ? "1" : "0";
       d.girocode = $("#s_girocode", box).checked ? "1" : "0";
       d.etikett_haelfte = $("#s_etikett_haelfte", box).value;
+      d.versand_dienst = $("#s_versand_dienst", box).value;
       await rpc("speichere_einstellungen", d); S.eDirty = false; toast("Einstellungen gespeichert"); neuLaden();
     } catch (e) { fehler(e); }
   };

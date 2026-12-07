@@ -13,15 +13,20 @@ if ($ok -notmatch '^[jJyY]') { exit 0 }
 
 Get-Process pythonw -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$Ziel*" } | Stop-Process -Force -ErrorAction SilentlyContinue
 Remove-Item (Join-Path $Desktop "$AppName.lnk") -Force -ErrorAction SilentlyContinue
+Remove-Item (Join-Path ([Environment]::GetFolderPath('Startup')) "$AppName Server.lnk") -Force -ErrorAction SilentlyContinue
 Remove-Item $StartMenu -Recurse -Force -ErrorAction SilentlyContinue
 Remove-Item "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\$AppName" -Recurse -Force -ErrorAction SilentlyContinue
 
 Write-Host ""
 Write-Host "  Deine Daten (Kunden, Rechnungen, PDFs, Sicherungen) liegen in:" -ForegroundColor Yellow
 Write-Host "  $Daten"
+$DatenPC = Join-Path $env:LOCALAPPDATA "$AppName\Daten"
+if (Test-Path $DatenPC) { Write-Host "  $DatenPC   (ohne Raspberry Pi)" }
 $weg = Read-Host "  Diese Daten AUCH löschen? Das kann nicht rückgängig gemacht werden! (j/N)"
 if ($weg -match '^[jJyY]') {
     Remove-Item $Daten -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-Item (Join-Path $env:LOCALAPPDATA $AppName) -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-Item (Join-Path $env:APPDATA "$AppName\einzelplatz.json") -Force -ErrorAction SilentlyContinue
     Write-Host "  Daten gelöscht."
 } else {
     Write-Host "  Daten bleiben erhalten."

@@ -28,9 +28,21 @@ fortlaufende Rechnungsnummern, Stornorechnungen statt Löschen, E-Rechnung (XRec
 - **Sicherung** jede Nacht nach OneDrive, Wiederherstellung nach Totalausfall mit einem Befehl
 - **Verfahrensdokumentation** als PDF aus den eigenen Angaben
 
+## Zwei Betriebsarten
+
+| | Mit Raspberry Pi | Ohne Pi (alles auf einem PC) |
+|---|---|---|
+| Für wen | mehrere PCs, iPad, Mitarbeiter, Statusanzeige am Pi | ein Arbeitsplatz, zum Ausprobieren |
+| Daten | auf dem Pi im Heimnetz, immer erreichbar | auf dem Windows-PC, erreichbar solange er an ist |
+| Sicherung | nachts per rclone nach OneDrive | täglich als Kopie in den OneDrive-Ordner des PCs |
+| Updates | „Update einspielen“ im Programm | Setup.bat aus dem neuen Paket |
+
+Die Auswahl trifft das Setup (`Windows-Setup\Setup.bat`) mit der Frage „Wo sollen die Daten liegen?“. Ohne Pi genügt
+Schritt 4 der Kurzanleitung unten; Einzelheiten in Kapitel 30 der Anleitung.
+
 ## Was du brauchst
 
-- Raspberry Pi 4 (oder neuer) mit Raspberry Pi OS (64 Bit), am besten mit SSD statt SD-Karte
+- Raspberry Pi 4 (oder neuer) mit Raspberry Pi OS (64 Bit), am besten mit SSD statt SD-Karte – oder ohne Pi nur einen Windows-PC
 - Windows-PC (Windows 10/11) – Python wird bei der Installation per winget eingerichtet, sonst von python.org
 - optional: iPad/Handy, OneDrive-Konto, Outlook (klassisch), Bambu-Lab-Drucker im LAN-Modus
 
@@ -72,8 +84,12 @@ die PCs fragen beim nächsten Start nach). Notlösung: neue Version entpacken un
 MIT-Lizenz – siehe [`LICENSE`](LICENSE). Verwendete Software anderer Hersteller und deren Lizenzen:
 [`DRITTANBIETER.md`](DRITTANBIETER.md).
 
+Der Programmcode wurde mit Unterstützung von KI (Claude von Anthropic) erstellt.
 
 ## Ordner im Paket
+
+(`Windows-Setup/setup/server/` ist eine Kopie von `Raspberry-Pi/druckserver/` für den Betrieb ohne Pi.)
+
 
 | Ordner/Datei | Inhalt |
 |---|---|
