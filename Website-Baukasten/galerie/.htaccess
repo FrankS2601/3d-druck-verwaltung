@@ -1,0 +1,10 @@
+# Nur Fotos und die Liste ausliefern, hier läuft kein Skript
+Options -Indexes -ExecCGI
+<FilesMatch "\.(php|phtml|phar|php\d|cgi|pl|py|sh|htaccess)$">
+    Require all denied
+</FilesMatch>
+<IfModule mod_headers.c>
+    <FilesMatch "\.json$">
+        Header set Cache-Control "no-cache"
+    </FilesMatch>
+</IfModule>
