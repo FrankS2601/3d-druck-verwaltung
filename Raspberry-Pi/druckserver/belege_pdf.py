@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """PDF-Belege: Rechnung, Angebot, Stornorechnung, Zahlungserinnerung/Mahnung – mit optionalem Logo."""
+import io
 import re
 from pathlib import Path
 from xml.sax.saxutils import escape as x
@@ -26,7 +27,8 @@ def dateiname(art, nr, stufe=None):
 
 def _daten(db, art, bid):
     """Alles, was auf dem Beleg steht, in einer Form für alle Belegarten."""
-    e = db.einstellungen()
+    e = dict(db.einstellungen())
+    e["email"] = kern.absender_mail(e, art)   # 3.17: z. B. rechnung@ auf Rechnungen
     if art == "Angebot":
         a = db.angebot(bid)
         if not a:
@@ -39,6 +41,8 @@ def _daten(db, art, bid):
                     ku=a["ku"], ust_satz=a["ust_satz"], logo=db.logo_fuer(a["logo"]), notiz=a["notiz"],
                     zahltext=f"Dieses Angebot ist gültig bis zum <b>{datum_de(a['gueltig_bis'])}</b>. "
                              f"Bei Auftragserteilung erhalten Sie eine Rechnung über die angebotenen Leistungen.",
+                    widerruf=(a["widerruf"] if "widerruf" in a.keys() else None) or kern.WIDERRUF_STANDARD,
+                    hinweise=db.materialhinweise("angebot", bid),
                     dateiname=dateiname("Angebot", a["nr"]))
     if art == "Mahnung":
         m = db.mahnung(bid)
@@ -71,7 +75,7 @@ def _daten(db, art, bid):
                       ("Leistungsdatum", datum_de(r["leistungsdatum"] or r["datum"])), ("Kunden-Nr.", r["kdnr"]),
                       ("Zahlbar bis", datum_de(r["faellig"]))],
                 einleitung=e.get("einleitung"), schluss=e.get("schluss"), pos=pos, faktor=1, ku=r["ku"], ust_satz=r["ust_satz"],
-                logo=db.logo_fuer(r["logo"]), notiz=r["notiz"],
+                logo=db.logo_fuer(r["logo"]), notiz=r["notiz"], hinweise=db.materialhinweise("rechnung", bid),
                 zahltext=f"Bitte überweisen Sie den Gesamtbetrag bis zum <b>{datum_de(r['faellig'])}</b> unter Angabe der "
                          f"Rechnungsnummer <b>{x(r['nr'])}</b> auf das unten genannte Konto.",
                 dateiname=dateiname("Rechnung", r["nr"]))
@@ -212,6 +216,63 @@ def _etikett_setzen(c, bild, mm_px, x0, y0, breite, hoehe):
     return f if mm_px else None
 
 
+def erzeuge_briefumschlag(db, rid, ordner) -> Path:
+    """3.24: Briefumschlag DIN lang (220 × 110 mm) bedrucken: Absenderzeile, Empfänger im Anschriftbereich,
+    oben rechts die eingelesene Internetmarke (oder ein Feld zum Aufkleben)."""
+    from reportlab.lib.units import mm
+    from reportlab.lib import colors
+    from reportlab.pdfgen import canvas
+
+    d = _daten(db, "Rechnung", rid)
+    e, k, r = d["e"], d["kunde"], d["kopf"]
+    N, B, _ = kern._schriften()
+    GRAU = colors.HexColor("#6B7B83")
+    W, H = 220 * mm, 110 * mm
+    datei = Path(ordner) / f"Umschlag_{re.sub(r'[^A-Za-z0-9_-]', '_', r['nr'])}.pdf"
+    c = canvas.Canvas(str(datei), pagesize=(W, H))
+    c.setTitle(f"Briefumschlag Rechnung {r['nr']}")
+    st = (db.sendung(rid) if hasattr(db, "sendung") else None) or {}
+    marke = kern.versand_ordner() / st["etikett_datei"] if st.get("etikett_datei") else None
+    # Internetmarke oben rechts (Briefmarkenbereich, max. 74 × 40 mm)
+    bx, by, bw, bh = W - 10 * mm - 74 * mm, H - 8 * mm - 40 * mm, 74 * mm, 40 * mm
+    if marke and marke.exists():
+        bild, mm_px = etikett_bild(marke, st.get("ausschnitt") or "auto")
+        from reportlab.lib.utils import ImageReader
+        pw, ph = bild.size
+        if mm_px:
+            w_, h_ = pw * mm_px * mm, ph * mm_px * mm
+            f = min(1.0, bw / w_, bh / h_)
+        else:
+            w_, h_ = pw, ph
+            f = min(bw / w_, bh / h_)
+        w_, h_ = w_ * f, h_ * f
+        c.drawImage(ImageReader(bild), W - 10 * mm - w_, H - 8 * mm - h_, w_, h_)
+    else:
+        c.setStrokeColor(GRAU); c.setDash(3, 2); c.setLineWidth(0.5)
+        c.rect(bx + 34 * mm, by + 10 * mm, 40 * mm, 30 * mm)
+        c.setDash(); c.setFont(N, 7); c.setFillColor(GRAU)
+        c.drawCentredString(bx + 54 * mm, by + 26 * mm, "Internetmarke /")
+        c.drawCentredString(bx + 54 * mm, by + 22 * mm, "Briefmarke")
+    # Absender (eine Zeile, klein) oben links
+    c.setFillColor(colors.black); c.setFont(N, 8)
+    absender = " · ".join(v for v in [e.get("firma"), e.get("strasse"), e.get("plz_ort")] if v)
+    c.drawString(12 * mm, H - 12 * mm, absender[:90])
+    # Empfänger: Anschriftbereich unten rechts (DIN 5008 für Umschläge ohne Fenster)
+    empf = [k["name"], k["ansprechpartner"] if (k["ansprechpartner"] or "").strip() and k["ansprechpartner"] != k["name"] else "",
+            k["strasse"], f"{k['plz'] or ''} {k['ort'] or ''}".strip()]
+    empf = [z for z in empf if (z or "").strip()]
+    y = 15 * mm + (len(empf) - 1) * 6 * mm
+    for i, z in enumerate(empf):
+        c.setFont(B if i == 0 or i == len(empf) - 1 else N, 12)
+        c.drawString(100 * mm, y, z[:42])
+        y -= 6 * mm
+    c.setFont(N, 6.5); c.setFillColor(GRAU)
+    c.drawString(12 * mm, 6 * mm, f"Rechnung {r['nr']}")
+    c.showPage()
+    c.save()
+    return datei
+
+
 def erzeuge_versandetikett(db, rid, ordner) -> Path:
     """A4-Blatt: eine Hälfte Adressetikett (Absender, Empfänger, Platz fürs Porto),
     die andere Hälfte Versandbeleg zum Abheften (Positionen, Gewicht, Felder für Sendungsnummer usw.)."""
@@ -311,11 +372,36 @@ def erzeuge_versandetikett(db, rid, ordner) -> Path:
 
     # ---------- Versandbeleg ----------
     oben = y_info + halb - rand
-    y = setzen(P(f"Versandbeleg zu Rechnung {x(r['nr'])}", f=B, s=13, textColor=TEAL), rand, oben, W - 2 * rand)
+    # 3.47: neuestes Foto vom fertigen Teil oben rechts
+    foto_b, foto_h = 44 * mm, 33 * mm
+    foto = None
+    try:
+        if hasattr(db, "auftragsfoto"):
+            _, fp = db.auftragsfoto("rechnung", rid)
+            if fp:
+                from PIL import Image as _Img, ImageOps as _Ops
+                with _Img.open(fp) as _b:
+                    _b = _Ops.exif_transpose(_b).convert("RGB")
+                    _b.thumbnail((900, 900))
+                    _buf = io.BytesIO(); _b.save(_buf, "JPEG", quality=85); _buf.seek(0)
+                foto = ImageReader(_buf)
+    except Exception:
+        foto = None
+    platz_foto = (foto_b + 4 * mm) if foto else 0
+    if foto:
+        fw, fh = foto.getSize()
+        s_ = min(foto_b / fw, foto_h / fh)
+        dw, dh = fw * s_, fh * s_
+        fx, fy = W - rand - foto_b + (foto_b - dw) / 2, oben - foto_h + (foto_h - dh)
+        c.drawImage(foto, fx, fy, width=dw, height=dh)
+        c.setStrokeColor(LINIE); c.setLineWidth(0.5); c.rect(fx, fy, dw, dh)
+        c.setFont(N, 6.5); c.setFillColor(GRAU); c.drawRightString(W - rand, fy - 3 * mm, "Foto vom fertigen Teil")
+        c.setFillColor(colors.black)
+    y = setzen(P(f"Versandbeleg zu Rechnung {x(r['nr'])}", f=B, s=13, textColor=TEAL), rand, oben, W - 2 * rand - platz_foto)
     y = setzen(P(f"Rechnungsdatum {datum_de(r['datum'])} · Kunde {x(k['kdnr'])} – {x(k['name'])}, "
                  f"{x(' '.join(v for v in [k['strasse'] or '', (k['plz'] or '') + ' ' + (k['ort'] or '')] if v.strip()))}",
-                 s=9, textColor=GRAU), rand, y - 1.5 * mm, W - 2 * rand)
-    breiten = [16 * mm, 98 * mm, 50 * mm, 22 * mm]
+                 s=9, textColor=GRAU), rand, y - 1.5 * mm, W - 2 * rand - platz_foto)
+    breiten = [16 * mm, 98 * mm - platz_foto, 50 * mm, 22 * mm]
 
     def tabelle(zeilen):
         t = Table(zeilen, colWidths=breiten)
@@ -341,7 +427,7 @@ def erzeuge_versandetikett(db, rid, ordner) -> Path:
     while True:
         extra = [] if zeigen == len(posz) else [["", P(f"… und {len(posz) - zeigen} weitere Position(en) – siehe Rechnung", s=8.5), "", ""]]
         t = tabelle(kopf + posz[:zeigen] + extra + fuss)
-        _, h_ = t.wrap(W - 2 * rand, platz)
+        _, h_ = t.wrap(W - 2 * rand - platz_foto, platz)
         if h_ <= platz or zeigen == 0:
             break
         zeigen -= 1
@@ -388,9 +474,187 @@ def erzeuge_versandetikett(db, rid, ordner) -> Path:
     return datei
 
 
+# --------------------------------------------------------------------------
+# 3.54: Quittung bei Barzahlung (A4: oben für den Kunden, unten Durchschrift)
+# --------------------------------------------------------------------------
+_EINER = ["null", "ein", "zwei", "drei", "vier", "fünf", "sechs", "sieben", "acht", "neun", "zehn", "elf", "zwölf",
+          "dreizehn", "vierzehn", "fünfzehn", "sechzehn", "siebzehn", "achtzehn", "neunzehn"]
+_ZEHNER = ["", "", "zwanzig", "dreißig", "vierzig", "fünfzig", "sechzig", "siebzig", "achtzig", "neunzig"]
+
+
+def zahl_in_worten(n: int) -> str:
+    """Ganze Zahl (0 … 999 999 999) als deutsches Zahlwort, z. B. 1234 → eintausendzweihundertvierunddreißig."""
+    n = int(n)
+    if n < 20:
+        return "eins" if n == 1 else _EINER[n]
+
+    def bis999(z):
+        t = ""
+        if z >= 100:
+            t += _EINER[z // 100] + "hundert"
+            z %= 100
+        if z >= 20:
+            t += (_EINER[z % 10] + "und" if z % 10 else "") + _ZEHNER[z // 10]
+        elif z:
+            t += _EINER[z]
+        return t
+    teile = []
+    mio, rest = divmod(n, 1_000_000)
+    tsd, rest = divmod(rest, 1000)
+    if mio:
+        teile.append("eine Million " if mio == 1 else bis999(mio) + " Millionen ")
+    if tsd:
+        teile.append(bis999(tsd) + "tausend")
+    if rest:
+        teile.append(bis999(rest) + ("s" if rest % 100 == 1 else ""))
+    return "".join(teile).strip()
+
+
+def betrag_in_worten(betrag) -> str:
+    """23.5 → „dreiundzwanzig Euro fünfzig Cent“"""
+    cent = int(round(abs(float(betrag)) * 100))
+    e, c = divmod(cent, 100)
+    wort = lambda n: "ein" if n == 1 else zahl_in_worten(n)
+    t = f"{wort(e)} Euro"
+    return t + (f" {wort(c)} Cent" if c else "")
+
+
+def quittung_daten(db, zid):
+    """Alles für die Quittung einer Zahlung (nur Eingänge, keine Erstattungen)."""
+    z = db.con.execute("SELECT * FROM zahlungen WHERE id=?", (zid,)).fetchone()
+    if not z:
+        raise ValueError("Unbekannte Zahlung.")
+    if z["betrag"] <= 0:
+        raise ValueError("Für Erstattungen gibt es keine Quittung.")
+    r = db.rechnung(z["rechnung_id"])
+    k = db.kunde(r["kunde_id"])
+    vorher = db.con.execute("SELECT id FROM zahlungen WHERE rechnung_id=? AND betrag>0 ORDER BY datum, id", (r["id"],)).fetchall()
+    lfd = next((i for i, x in enumerate(vorher, 1) if x["id"] == zid), 1)
+    nr = f"{r['nr']}-Q{lfd}"
+    brutto = r["brutto"] or 0
+    ust = round(z["betrag"] * (r["ust"] or 0) / brutto, 2) if brutto > 0.004 and not r["ku"] else 0.0
+    # offener Rest nach dieser Zahlung (spätere Zahlungen nicht mitzählen)
+    bis_hier = db.con.execute("SELECT COALESCE(SUM(betrag),0) FROM zahlungen WHERE rechnung_id=? AND (datum<? OR (datum=? AND id<=?))",
+                              (r["id"], z["datum"], z["datum"], zid)).fetchone()[0]
+    rest = round(brutto - bis_hier, 2)
+    return {"z": z, "r": r, "k": k, "e": dict(db.einstellungen()), "nr": nr, "ust": ust, "rest": rest,
+            "dateiname": dateiname("Quittung", nr)}
+
+
+def erzeuge_quittung_pdf(db, zid, ordner) -> Path:
+    from reportlab.lib.pagesizes import A4
+    from reportlab.lib.units import mm
+    from reportlab.lib import colors
+    from reportlab.lib.styles import ParagraphStyle
+    from reportlab.pdfgen import canvas
+    from reportlab.platypus import Paragraph
+
+    d = quittung_daten(db, zid)
+    z, r, k, e = d["z"], d["r"], d["k"], d["e"]
+    N, B, I = kern._schriften()
+    TEAL, GRAU = colors.HexColor("#1F4E5F"), colors.HexColor("#6B7B83")
+    HELL = colors.HexColor("#F2F6F7")
+    W, H = A4
+    datei = Path(ordner) / d["dateiname"]
+    c = canvas.Canvas(str(datei), pagesize=A4)
+    c.setTitle(f"Quittung {d['nr']}")
+    c.setAuthor(e.get("inhaber") or e.get("firma") or kern.INHABER_NAME or "")
+    L, R = 20 * mm, W - 20 * mm
+
+    def absatz(text, x, y, breite, f=N, s=9.5, farbe=colors.black):
+        p = Paragraph(text, ParagraphStyle("q", fontName=f, fontSize=s, leading=s * 1.3, textColor=farbe))
+        _, h = p.wrap(breite, 200 * mm)
+        p.drawOn(c, x, y - h)
+        return y - h
+
+    firma = x(e.get("firma") or e.get("inhaber") or "")
+    absender = [t for t in (e.get("inhaber") if e.get("inhaber") != e.get("firma") else "", e.get("strasse"), e.get("plz_ort")) if t]
+    kontakt = " · ".join(t for t in ((("Tel. " + e["telefon"]) if e.get("telefon") else ""), e.get("email") or "") if t)
+    kunde = [t for t in (k["name"], k["strasse"], " ".join(v for v in (k["plz"], k["ort"]) if v)) if t]
+    fuer = f"Rechnung {x(r['nr'])} vom {datum_de(r['datum'])}"
+    if z["notiz"]:
+        fuer += f" ({x(z['notiz'])})"
+    if r["ku"]:
+        steuer = "Gemäß § 19 UStG wird keine Umsatzsteuer berechnet (Kleinunternehmerregelung)."
+    else:
+        steuer = f"Im Betrag enthalten: {euro(d['ust'])} Umsatzsteuer ({zahl_de(r['ust_satz'], 0)} %) · netto {euro(z['betrag'] - d['ust'])}"
+    stand = "Die Rechnung ist damit vollständig bezahlt." if d["rest"] <= 0.004 else f"Noch offen: {euro(d['rest'])}"
+    ort = (e.get("plz_ort") or "").split(" ", 1)[-1].strip()
+
+    def haelfte(oben, titel_zusatz):
+        y = oben - 14 * mm
+        c.setFillColor(TEAL)
+        c.setFont(B, 20)
+        c.drawString(L, y, "Quittung")
+        c.setFont(N, 9)
+        c.setFillColor(GRAU)
+        c.drawString(L + 38 * mm, y + 1, titel_zusatz)
+        c.setFillColor(colors.black)
+        c.setFont(B, 10)
+        c.drawRightString(R, y + 4, f"Nr. {d['nr']}")
+        c.setFont(N, 9.5)
+        c.drawRightString(R, y - 8, f"Datum: {datum_de(z['datum'])}")
+        # Absender links, Kunde rechts
+        y2 = y - 10 * mm
+        ya = absatz(f"<b>{firma}</b><br/>" + "<br/>".join(x(t) for t in absender) + (f"<br/>{x(kontakt)}" if kontakt else ""),
+                    L, y2, 80 * mm, s=9)
+        yk = absatz("<font color='#6B7B83'>Erhalten von</font><br/><b>" + x(kunde[0]) + "</b><br/>" + "<br/>".join(x(t) for t in kunde[1:]),
+                    L + 95 * mm, y2, 75 * mm, s=9)
+        y3 = min(ya, yk) - 6 * mm
+        # Betrag
+        hoehe = 19 * mm
+        c.setFillColor(HELL)
+        c.roundRect(L, y3 - hoehe, R - L, hoehe, 3 * mm, stroke=0, fill=1)
+        c.setFillColor(TEAL)
+        c.setFont(B, 18)
+        c.drawString(L + 5 * mm, y3 - 9 * mm, euro(z["betrag"]))
+        c.setFillColor(colors.black)
+        c.setFont(N, 9.5)
+        c.drawString(L + 5 * mm, y3 - 15 * mm, "in Worten: " + betrag_in_worten(z["betrag"]))
+        c.setFont(B, 10)
+        c.drawRightString(R - 5 * mm, y3 - 9 * mm, "bar erhalten")
+        y4 = y3 - hoehe - 5 * mm
+        y4 = absatz(f"<b>für:</b> {fuer}", L, y4, R - L)
+        y4 = absatz(x(steuer), L, y4 - 1.5 * mm, R - L, s=8.5, farbe=GRAU)
+        y4 = absatz(x(stand), L, y4 - 1.5 * mm, R - L, s=9)
+        # Unterschrift
+        yu = oben - 128 * mm
+        c.setStrokeColor(GRAU)
+        c.setLineWidth(0.5)
+        c.line(L, yu, L + 70 * mm, yu)
+        c.line(R - 75 * mm, yu, R, yu)
+        c.setFont(N, 8)
+        c.setFillColor(GRAU)
+        c.drawString(L, yu - 4 * mm, f"Ort, Datum{(': ' + ort + ', ' + datum_de(z['datum'])) if ort else ''}")
+        c.drawString(R - 75 * mm, yu - 4 * mm, f"Unterschrift Empfänger · {e.get('inhaber') or e.get('firma') or ''}"[:70])
+        if e.get("steuernr"):
+            c.drawRightString(R, yu - 9 * mm, f"Steuernummer {e['steuernr']}")
+        c.setFillColor(colors.black)
+
+    haelfte(H, "für den Kunden")
+    # Schnittlinie
+    c.setStrokeColor(GRAU)
+    c.setDash(3, 3)
+    c.line(10 * mm, H / 2, W - 10 * mm, H / 2)
+    c.setDash()
+    c.setFont(N, 7)
+    c.setFillColor(GRAU)
+    c.drawCentredString(W / 2, H / 2 + 1.5 * mm, "hier abtrennen")
+    haelfte(H / 2, "Durchschrift für den Verkäufer")
+    c.showPage()
+    c.save()
+    return datei
+
+
 def erzeuge_beleg_pdf(db, art, bid, ordner) -> Path:
+    if art == "Quittung":
+        return erzeuge_quittung_pdf(db, bid, ordner)
     if art == "Versandetikett":
         return erzeuge_versandetikett(db, bid, ordner)
+    if art == "Brief":
+        return erzeuge_brief_pdf(db, bid, ordner)
+    if art == "Briefumschlag":
+        return erzeuge_briefumschlag(db, bid, ordner)
     from reportlab.lib.pagesizes import A4
     from reportlab.lib.units import mm
     from reportlab.lib import colors
@@ -582,18 +846,265 @@ def erzeuge_beleg_pdf(db, art, bid, ordner) -> Path:
             schluss += [Spacer(1, 4 * mm), _girocode_block(qr, offen, r["nr"], breite, P, GRAU, B)]
     if d.get("notiz"):
         schluss += [Spacer(1, 3 * mm), P(x(d["notiz"]).replace("\n", "<br/>"))]
+    if d.get("hinweise"):     # 3.29: Hinweise zum Material
+        schluss += [Spacer(1, 4 * mm), P("<b>Hinweise zum Material:</b> " + " ".join(x(h) for h in d["hinweise"]),
+                                         s=8.8, textColor=colors.HexColor("#33424A"))]
+    wtext = widerruf_hinweis(d.get("widerruf"), e) if d["art"] == "Angebot" else ""
+    if wtext:
+        schluss += [Spacer(1, 4 * mm), P(wtext, s=8.8, textColor=colors.HexColor("#33424A"))]
     schluss += [Spacer(1, 7 * mm), P(x(d.get("schluss") or "")), P(x(e["inhaber"] or ""))]
     story.append(KeepTogether(schluss))
+    if d["art"] == "Angebot" and d.get("widerruf") in ("konstruktion", "standard"):
+        story += widerrufsbelehrung_seite(d["widerruf"], e, P, B, TEAL)
+    doc.build(story)
+    return datei
+
+
+def _web(e):
+    return (e.get("web") or "").replace("https://", "").replace("http://", "").rstrip("/")
+
+
+def widerruf_hinweis(art, e):
+    """3.26: kurzer Hinweis unter dem Angebot – je nach Art des Auftrags."""
+    from xml.sax.saxutils import escape as x
+    if art == "sonder":
+        return ("<b>Hinweis für Verbraucher:</b> Die angebotenen Teile werden nach Ihren Vorgaben bzw. eigens für Sie "
+                "konstruiert und gefertigt. Ein Widerrufsrecht besteht dafür nicht (§ 312g Abs. 2 Nr. 1 BGB). "
+                "Ihre gesetzlichen Rechte bei Mängeln bleiben unberührt.")
+    if art == "konstruktion":
+        return ("<b>Hinweis für Verbraucher:</b> Für die Konstruktionsleistung haben Sie ein Widerrufsrecht von 14 Tagen "
+                "ab Vertragsschluss (Belehrung auf der nächsten Seite). Damit ich sofort beginnen kann, schreiben Sie bitte "
+                "bei der Auftragserteilung dazu: <i>„Ich verlange ausdrücklich, dass Sie vor Ablauf der Widerrufsfrist mit "
+                "der Leistung beginnen. Mir ist bekannt, dass mein Widerrufsrecht mit vollständiger Erbringung der "
+                "Leistung erlischt.“</i>")
+    if art == "standard":
+        return ("<b>Hinweis für Verbraucher:</b> Für diese Artikel gilt das gesetzliche Widerrufsrecht von 14 Tagen. "
+                f"Widerrufsbelehrung und Muster-Widerrufsformular finden Sie auf der nächsten Seite und unter "
+                f"{x(_web(e))}/kundeninformationen.html.")
+    return ""
+
+
+def widerrufsbelehrung_seite(art, e, P, B, TEAL):
+    """3.26: Widerrufsbelehrung (Muster nach Anlage 1 EGBGB) und Muster-Widerrufsformular als eigene Seite."""
+    from reportlab.platypus import PageBreak, Spacer
+    from reportlab.lib.units import mm
+    from xml.sax.saxutils import escape as x
+    anschrift = x(", ".join(v for v in [e.get("firma"), e.get("inhaber"), e.get("strasse"), e.get("plz_ort")] if v)
+                  + (f", E-Mail: {e['email']}" if e.get("email") else ""))
+    H = lambda t: P(t, f=B, s=11, textColor=TEAL, spaceBefore=6, spaceAfter=3)
+    T = lambda t: P(t, s=9, spaceAfter=4)
+    if art == "standard":
+        frist = ("Die Widerrufsfrist beträgt vierzehn Tage ab dem Tag, an dem Sie oder ein von Ihnen benannter Dritter, der "
+                 "nicht der Beförderer ist, die Waren in Besitz genommen haben bzw. hat.")
+        folgen_extra = [T("Ich kann die Rückzahlung verweigern, bis ich die Waren wieder zurückerhalten habe oder bis Sie den "
+                          "Nachweis erbracht haben, dass Sie die Waren zurückgesandt haben, je nachdem, welches der frühere "
+                          "Zeitpunkt ist."),
+                        T("Sie haben die Waren unverzüglich und in jedem Fall spätestens binnen vierzehn Tagen ab dem Tag, an "
+                          "dem Sie mich über den Widerruf dieses Vertrags unterrichten, an mich zurückzusenden oder zu "
+                          "übergeben. Die Frist ist gewahrt, wenn Sie die Waren vor Ablauf der Frist von vierzehn Tagen "
+                          "absenden."),
+                        T("Sie tragen die unmittelbaren Kosten der Rücksendung der Waren."),
+                        T("Sie müssen für einen etwaigen Wertverlust der Waren nur aufkommen, wenn dieser Wertverlust auf einen "
+                          "zur Prüfung der Beschaffenheit, Eigenschaften und Funktionsweise der Waren nicht notwendigen "
+                          "Umgang mit ihnen zurückzuführen ist.")]
+        gegenstand = "den Kauf der folgenden Waren"
+    else:
+        frist = "Die Widerrufsfrist beträgt vierzehn Tage ab dem Tag des Vertragsabschlusses."
+        folgen_extra = [T("Haben Sie verlangt, dass die Dienstleistungen während der Widerrufsfrist beginnen sollen, so haben "
+                          "Sie mir einen angemessenen Betrag zu zahlen, der dem Anteil der bis zu dem Zeitpunkt, zu dem Sie "
+                          "mich von der Ausübung des Widerrufsrechts hinsichtlich dieses Vertrags unterrichten, bereits "
+                          "erbrachten Dienstleistungen im Vergleich zum Gesamtumfang der im Vertrag vorgesehenen "
+                          "Dienstleistungen entspricht.")]
+        gegenstand = "die Erbringung der folgenden Dienstleistung"
+    teile = [PageBreak(), P("Widerrufsbelehrung", f=B, s=15, textColor=TEAL, spaceAfter=6), H("Widerrufsrecht"),
+             T("Sie haben das Recht, binnen vierzehn Tagen ohne Angabe von Gründen diesen Vertrag zu widerrufen."), T(frist),
+             T(f"Um Ihr Widerrufsrecht auszuüben, müssen Sie mich ({anschrift}) mittels einer eindeutigen Erklärung (z. B. ein "
+               "mit der Post versandter Brief oder E-Mail) über Ihren Entschluss, diesen Vertrag zu widerrufen, informieren. "
+               "Sie können dafür das beigefügte Muster-Widerrufsformular verwenden, das jedoch nicht vorgeschrieben ist."),
+             T("Zur Wahrung der Widerrufsfrist reicht es aus, dass Sie die Mitteilung über die Ausübung des Widerrufsrechts "
+               "vor Ablauf der Widerrufsfrist absenden."),
+             H("Folgen des Widerrufs"),
+             T("Wenn Sie diesen Vertrag widerrufen, habe ich Ihnen alle Zahlungen, die ich von Ihnen erhalten habe, "
+               + ("einschließlich der Lieferkosten (mit Ausnahme der zusätzlichen Kosten, die sich daraus ergeben, dass Sie "
+                  "eine andere Art der Lieferung als die von mir angebotene, günstigste Standardlieferung gewählt haben), "
+                  if art == "standard" else "")
+               + "unverzüglich und spätestens binnen vierzehn Tagen ab dem Tag zurückzuzahlen, an dem die Mitteilung über "
+               "Ihren Widerruf dieses Vertrags bei mir eingegangen ist. Für diese Rückzahlung verwende ich dasselbe "
+               "Zahlungsmittel, das Sie bei der ursprünglichen Transaktion eingesetzt haben, es sei denn, mit Ihnen wurde "
+               "ausdrücklich etwas anderes vereinbart; in keinem Fall werden Ihnen wegen dieser Rückzahlung Entgelte berechnet.")]
+    teile += folgen_extra
+    teile += [P("Ende der Widerrufsbelehrung", s=8, textColor=TEAL, spaceAfter=10), Spacer(1, 4 * mm),
+              P("Muster-Widerrufsformular", f=B, s=12, textColor=TEAL, spaceAfter=4),
+              P("(Wenn Sie den Vertrag widerrufen wollen, dann füllen Sie bitte dieses Formular aus und senden Sie es zurück.)", s=8.5),
+              T(f"– An {anschrift}"),
+              T(f"– Hiermit widerrufe(n) ich/wir (*) den von mir/uns (*) abgeschlossenen Vertrag über {gegenstand} (*)"),
+              T("– Bestellt am (*)/erhalten am (*)"), T("– Name des/der Verbraucher(s)"), T("– Anschrift des/der Verbraucher(s)"),
+              T("– Unterschrift des/der Verbraucher(s) (nur bei Mitteilung auf Papier)"), T("– Datum"),
+              P("(*) Unzutreffendes streichen.", s=8)]
+    return teile
+
+
+def brief_platzhalter(db, b, text):
+    """Platzhalter in Betreff/Text eines Briefs ersetzen (3.21)."""
+    e = db.einstellungen()
+    k = db.kunde(b["kunde_id"]) if b["kunde_id"] else None
+    name = ((k["ansprechpartner"] or "").strip() or k["name"]) if k else (b["empfaenger"].splitlines() or [""])[0]
+    werte = {"{NAME}": name, "{FIRMA}": e["firma"], "{INHABER}": e["inhaber"], "{DATUM}": datum_de(b["datum"]),
+             "{KDNR}": k["kdnr"] if k else "", "{STEUERNR}": e.get("steuernr") or "", "{NR}": b["nr"]}
+    for a_, b_ in werte.items():
+        text = text.replace(a_, b_ or "")
+    return text
+
+
+def erzeuge_brief_pdf(db, bid, ordner) -> Path:
+    """Brief nach DIN 5008 (Form B, Fensterumschlag DL) mit Briefkopf wie auf den Rechnungen."""
+    from reportlab.lib.pagesizes import A4
+    from reportlab.lib.units import mm
+    from reportlab.lib import colors
+    from reportlab.lib.styles import ParagraphStyle
+    from reportlab.lib.utils import ImageReader
+    from reportlab.platypus import BaseDocTemplate, Frame, PageTemplate, Paragraph, Spacer
+
+    b = db.brief(bid)
+    if not b:
+        raise ValueError("Unbekannter Brief.")
+    e = dict(db.einstellungen())
+    e["email"] = kern.absender_mail(e, "Brief")
+    N, B, I = kern._schriften()
+    TEAL = colors.HexColor("#1F4E5F")
+    GRAU = colors.HexColor("#6B7B83")
+    W, H = A4
+    links, rechts = 25 * mm, 20 * mm
+    logo = logo_pfad(db.logo_fuer(b["logo"]))
+    betreff = brief_platzhalter(db, b, b["betreff"])
+    text = brief_platzhalter(db, b, b["text"])
+    datei = Path(ordner) / f"Brief_{re.sub(r'[^A-Za-z0-9_-]', '-', b['nr'])}.pdf"
+    fusszeilen = [
+        " · ".join(v for v in [e["firma"], e["inhaber"], e["strasse"], e["plz_ort"]] if v),
+        " · ".join(v for v in [e["bank"] and "Bank: " + e["bank"], e["iban"] and "IBAN: " + e["iban"],
+                               e["bic"] and "BIC: " + e["bic"]] if v),
+        " · ".join(v for v in [e["steuernr"] and "Steuernr.: " + e["steuernr"],
+                               e.get("ust_idnr") and "USt-IdNr.: " + e["ust_idnr"],
+                               e["telefon"] and "Tel. " + e["telefon"], e["email"], e["web"]] if v),
+    ]
+
+    def seite(c, doc):
+        c.saveState()
+        c.setStrokeColor(TEAL)
+        c.setLineWidth(0.6)
+        c.line(links, 24 * mm, W - rechts, 24 * mm)
+        c.setFont(N, 7.5)
+        c.setFillColor(GRAU)
+        for i, z in enumerate(fusszeilen):
+            c.drawCentredString(W / 2, 19 * mm - i * 3.8 * mm, z)
+        c.drawRightString(W - rechts, 28 * mm, f"Seite {doc.page}")
+        if doc.page > 1:
+            c.setFont(B, 9)
+            c.setFillColor(TEAL)
+            c.drawString(links, H - 15 * mm, f"{e['firma']} – {betreff} (Fortsetzung)")
+        c.restoreState()
+
+    def erste_seite(c, doc):
+        seite(c, doc)
+        c.saveState()
+        # Falzmarken (105 mm / 210 mm) und Lochmarke (148,5 mm) für DIN-lang-Fensterumschläge
+        c.setStrokeColor(GRAU)
+        c.setLineWidth(0.3)
+        for y_mm, l_mm in ((105, 5), (148.5, 7), (210, 5)):
+            c.line(4 * mm, H - y_mm * mm, (4 + l_mm) * mm, H - y_mm * mm)
+        if logo:
+            bild = ImageReader(str(logo))
+            bw, bh = bild.getSize()
+            f = min(48 * mm / bw, 26 * mm / bh)
+            c.drawImage(bild, W - rechts - bw * f, H - 12 * mm - bh * f, bw * f, bh * f, mask="auto")
+        c.setFillColor(TEAL)
+        c.setFont(B, 20)
+        c.drawString(links, H - 22 * mm, e["firma"] or "")
+        c.setFont(N, 8.5)
+        c.setFillColor(GRAU)
+        c.drawString(links, H - 28 * mm, " · ".join(v for v in [e["inhaber"], e["strasse"], e["plz_ort"]] if v))
+        c.drawString(links, H - 32 * mm, " · ".join(v for v in [e["telefon"] and "Tel. " + e["telefon"], e["email"], e["web"]] if v))
+        # Anschriftfeld (DIN 5008, Form B)
+        y = H - 50 * mm
+        c.setFont(N, 7)
+        absender = " · ".join(v for v in [e["firma"], e["strasse"], e["plz_ort"]] if v)
+        c.drawString(links, y, absender)
+        c.line(links, y - 1.2 * mm, links + min(c.stringWidth(absender, N, 7), 85 * mm), y - 1.2 * mm)
+        c.setFillColor(colors.black)
+        c.setFont(N, 11)
+        y -= 7 * mm
+        for z in b["empfaenger"].splitlines()[:6]:
+            c.drawString(links, y, z)
+            y -= 5 * mm
+        y = H - 50 * mm
+        info = [("Datum", datum_de(b["datum"])), ("Unser Zeichen", b["nr"])] + ([("Kunden-Nr.", b["kdnr"])] if b["kdnr"] else [])
+        for a_, w_ in info:
+            c.setFont(N, 8.5)
+            c.setFillColor(GRAU)
+            c.drawRightString(W - rechts - 32 * mm, y, a_ + ":")
+            c.setFont(N, 10)
+            c.setFillColor(colors.black)
+            c.drawRightString(W - rechts, y, w_)
+            y -= 5.5 * mm
+        c.restoreState()
+
+    st = ParagraphStyle("t", fontName=N, fontSize=11, leading=15)
+    rahmen1 = Frame(links, 32 * mm, W - links - rechts, H - 32 * mm - 100 * mm, id="f1", leftPadding=0, rightPadding=0)
+    rahmen2 = Frame(links, 32 * mm, W - links - rechts, H - 32 * mm - 22 * mm, id="f2", leftPadding=0, rightPadding=0)
+    doc = BaseDocTemplate(str(datei), pagesize=A4, title=betreff, author=e.get("inhaber") or kern.INHABER_NAME)
+    doc.addPageTemplates([PageTemplate("erste", [rahmen1], onPage=erste_seite, autoNextPageTemplate="folge"),
+                          PageTemplate("folge", [rahmen2], onPage=seite)])
+    story = [Paragraph(x(betreff), ParagraphStyle("b", fontName=B, fontSize=12, leading=16)), Spacer(1, 7 * mm)]
+    for absatz in re.split(r"\n\s*\n", text.strip()):
+        story += [Paragraph(x(absatz).replace("\n", "<br/>"), st), Spacer(1, 4 * mm)]
     doc.build(story)
     return datei
 
 
 def mail_texte_beleg(db, art, bid):
-    """(Empfänger, Betreff, Text) für Rechnung, Angebot, Stornorechnung oder Mahnung."""
+    """(Empfänger, Betreff, Text) für Rechnung, Angebot, Stornorechnung, Mahnung,
+    Zahlung (bid = Zahlungs-ID, Zahlungsbestätigung) oder Versand (bid = Rechnungs-ID, Versandbestätigung)."""
     e = db.einstellungen()
     if art == "Rechnung":
         return kern.mail_texte(db, bid)
-    if art == "Angebot":
+    if art == "Brief":
+        b = db.brief(bid)
+        if not b:
+            raise ValueError("Unbekannter Brief.")
+        betreff_b = brief_platzhalter(db, b, b["betreff"])
+        t = {"{BETREFF}": betreff_b, "{NR}": b["nr"]}
+        betreff, text = e["mail_betreff_brief"], e["mail_text_brief"]
+        for a_, b_ in t.items():
+            betreff, text = betreff.replace(a_, b_), text.replace(a_, b_)
+        betreff, text = brief_platzhalter(db, b, betreff), brief_platzhalter(db, b, text)
+        return (b["email"] or "").strip(), betreff, text
+    if art == "Zahlung":
+        z = db.con.execute("SELECT * FROM zahlungen WHERE id=?", (bid,)).fetchone()
+        if not z:
+            raise ValueError("Unbekannte Zahlung.")
+        if z["betrag"] <= 0:
+            raise ValueError("Für Erstattungen gibt es keine Zahlungsbestätigung.")
+        r = db.rechnung(z["rechnung_id"])
+        k = db.kunde(r["kunde_id"])
+        offen = r["offen_betrag"]
+        stand = ("Die Rechnung ist damit vollständig bezahlt." if offen <= 0.004
+                 else f"Offen sind noch {euro(offen)}.")
+        werte = {"{NR}": r["nr"], "{RECHNUNG}": r["nr"], "{BETRAG}": euro(z["betrag"]), "{DATUM}": datum_de(z["datum"]),
+                 "{STAND}": stand, "{OFFEN}": euro(max(offen, 0))}
+        betreff, text = e["mail_betreff_zahlung"], e["mail_text_zahlung"]
+    elif art == "Versand":
+        r = db.rechnung(bid)
+        if not r:
+            raise ValueError("Unbekannte Rechnung.")
+        k = db.kunde(r["kunde_id"])
+        v = db.versand_daten(bid)
+        werte = {"{NR}": r["nr"], "{RECHNUNG}": r["nr"], "{DIENST}": v["dienst"], "{SENDUNGSNUMMER}": v["sendungsnummer"],
+                 "{LINK}": v["verfolgen"]}
+        betreff, text = e["mail_betreff_versand"], e["mail_text_versand"]
+        if not v["sendungsnummer"]:
+            # ohne Sendungsnummer die Zeilen mit Nummer/Link weglassen
+            text = "\n".join(z for z in text.split("\n") if "{SENDUNGSNUMMER}" not in z and "{LINK}" not in z)
+    elif art == "Angebot":
         a = db.angebot(bid)
         k = db.kunde(a["kunde_id"])
         werte = {"{NR}": a["nr"], "{BETRAG}": euro(a["brutto"]), "{GUELTIG}": datum_de(a["gueltig_bis"])}

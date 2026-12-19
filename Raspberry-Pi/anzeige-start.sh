@@ -17,12 +17,10 @@ done
 
 # Bildschirmschoner des Desktops aus, eigene Steuerung an
 if [ -n "${DISPLAY:-}" ] && command -v xset >/dev/null; then xset s off; xset -dpms; xset +dpms; xset dpms 0 0 "$LEERLAUF"; fi
-if [ -n "${WAYLAND_DISPLAY:-}" ] && command -v swayidle >/dev/null; then
-    pkill -u "$USER" -f "swayidle.*bildschirm.sh" 2>/dev/null
-    swayidle -w timeout "$LEERLAUF" "$PROG/bildschirm.sh aus" resume "$PROG/bildschirm.sh an" &
-fi
+export DRUCKANZEIGE_LEERLAUF="$LEERLAUF"
 pkill -u "$USER" -f "bildschirm.sh nachtwache" 2>/dev/null
-"$PROG/bildschirm.sh" nachtwache &
+"$PROG/bildschirm.sh" an
+"$PROG/bildschirm.sh" nachtwache &      # startet auch die Leerlauf-Steuerung (swayidle) – tagsüber 10 Min., nachts 30 s
 
 BROWSER="$(command -v chromium-browser || command -v chromium)"
 # Wayland-Desktop (Raspberry Pi OS ab Bookworm/Trixie mit labwc): Chromium ausdrücklich im Wayland-Modus starten,

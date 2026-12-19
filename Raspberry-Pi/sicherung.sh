@@ -84,7 +84,8 @@ fi
 nach_onedrive() {
     { [ "$DB_HOCHLADEN" = "0" ] || rclone copy "$LOKAL" "$ZIEL/Sicherungen" --include 'daten_*.db' --log-level ERROR; } &&
     { [ ! -d "$DATEN/Rechnungsarchiv" ] || rclone copy "$DATEN/Rechnungsarchiv" "$ZIEL/Rechnungen" --include '*.{pdf,xml}' --ignore-existing --log-level ERROR; } &&
-    { [ ! -d "$DATEN/Belege" ] || rclone copy "$DATEN/Belege" "$ZIEL/Belege" --log-level ERROR; }
+    { [ ! -d "$DATEN/Belege" ] || rclone copy "$DATEN/Belege" "$ZIEL/Belege" --log-level ERROR; } &&
+    { [ ! -d "$DATEN/Auftragsdateien" ] || rclone sync "$DATEN/Auftragsdateien" "$ZIEL/Auftragsdateien" --log-level ERROR; }   # sync: gelöschte (z. B. anonymisierte Kunden) auch in OneDrive weg
 }
 VERSUCHE="${SICHERUNG_VERSUCHE:-4}"
 GEKLAPPT=0

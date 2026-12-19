@@ -5,7 +5,7 @@ param([switch]$Automatisch)
 
 $ErrorActionPreference = 'Continue'   # Fehler werden gezielt über -ErrorAction Stop / Exitcodes geprüft
 $AppName   = '3D-Druck-Verwaltung'
-$Version   = '3.16'
+$Version   = '3.54'
 $Quelle    = Split-Path -Parent $MyInvocation.MyCommand.Path
 $Ziel      = Join-Path $env:LOCALAPPDATA "Programs\$AppName"
 $Daten     = Join-Path ([Environment]::GetFolderPath('MyDocuments')) $AppName

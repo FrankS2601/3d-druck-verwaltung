@@ -26,6 +26,7 @@ EOT
         pkill -u "$USER" -f "druckanzeige-browser" 2>/dev/null
         pkill -u "$USER" -f "bildschirm.sh nachtwache" 2>/dev/null
         pkill -u "$USER" -f "swayidle.*bildschirm.sh" 2>/dev/null
+        "$PROG/bildschirm.sh" an 2>/dev/null
         echo "Statusanzeige ausgeschaltet." ;;
     *) echo "Aufruf: bash $0 an|aus"; exit 1 ;;
 esac

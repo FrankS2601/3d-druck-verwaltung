@@ -36,43 +36,159 @@ import erechnung  # noqa: E402
 import doku  # noqa: E402
 import drucker  # noqa: E402
 
-VERSION = "3.16"
+VERSION = "3.54"
 WEB = HIER / "web"
 MIME = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".mjs": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8",
         ".png": "image/png", ".webmanifest": "application/manifest+json", ".ico": "image/x-icon", ".svg": "image/svg+xml"}
 
 # Methoden der Datenbank, die Web-App und Windows-Programm aufrufen dürfen
-LESEND = {"einstellungen", "kunden", "kunde", "naechste_nr", "materialien", "material", "kalkuliere", "rechnungen",
+LESEND = {"absage_text", "website_fotos", "einstellungen", "kunden", "kunde", "naechste_nr", "materialien", "material", "kalkuliere", "rechnungen",
           "rechnung", "positionen", "naechste_rechnungsnr", "statistik", "ausgaben", "ausgabe", "jahre", "bericht_daten",
           "kategorien", "zahlungen", "mahnungen", "mahnung", "angebote", "angebot", "angebot_positionen", "naechste_angebotsnr",
-          "materialbuchungen", "kunde_loeschbar", "dhl_daten", "versand_daten"}
+          "materialbuchungen", "kunde_loeschbar", "dhl_daten", "versand_daten",
+          "briefe", "brief", "briefvorlagen", "naechste_briefnr", "kunde_anschrift", "versandarten", "euer_daten", "kontoauszug_offen", "widerruf_arten",
+          "einkaufsliste", "auftragstafel", "auftragsdateien", "lagerartikel", "lagerartikel_eins", "lagerbuchungen",
+          "naechste_artnr", "wartung_uebersicht",
+          "fahrten", "fahrt", "fahrtziele", "fahrt_vorschlaege", "fahrt_kunde_info", "fahrtenbuch_daten",
+          "arbeitszeiten", "auftrag_auswertung", "arbeitszeit_jahr", "ku_pruefung", "auswertung", "druckdauer", "anfragen", "anfrage"}
 SCHREIBEND = {"speichere_einstellungen", "speichere_kunde", "loesche_kunde", "speichere_material", "spulen_nachkaufen",
               "loesche_material", "speichere_rechnung", "setze_status", "loesche_rechnung", "speichere_ausgabe",
               "loesche_ausgabe", "zahlung_erfassen", "zahlung_loeschen", "stornieren", "mahnung_erstellen", "mahnung_versendet",
               "speichere_angebot", "setze_angebot_status", "loesche_angebot", "angebot_in_rechnung", "materialbuchung",
               "bestand_korrigieren", "materialkauf", "kunde_anonymisieren", "importieren", "versand_speichern",
-              "versand_etikett_entfernen"}
-NUR_INHABER = {"speichere_einstellungen", "stornieren", "zahlung_loeschen", "kunde_anonymisieren", "importieren", "neu_beginnen"}
+              "versand_etikett_entfernen", "speichere_brief", "loesche_brief", "brief_versendet",
+              "speichere_briefvorlage", "loesche_briefvorlage", "speichere_versandart", "loesche_versandart",
+              "kontoauszug_einlesen", "kontoauszug_buchen",
+              "material_bestellt", "wareneingang", "auftrag_stufe", "als_angebot_kopieren", "auftragsdatei_loeschen", "auftragsdatei_website",
+              "speichere_lagerartikel", "loesche_lagerartikel", "lager_zugang", "lager_korrektur",
+              "wartung_erledigt", "speichere_wartung", "loesche_wartung", "druckerstunden_setzen",
+              "speichere_fahrt", "loesche_fahrt", "speichere_fahrtziel", "loesche_fahrtziel", "fahrt_vorschlag_ignorieren",
+              "arbeitszeit_speichern", "arbeitszeit_loeschen", "auftrag_drucker", "auftrag_verschieben",
+              "anfrage_status", "anfrage_zu_angebot"}
+NUR_INHABER = {"speichere_versandart", "loesche_versandart", "speichere_einstellungen", "stornieren", "zahlung_loeschen", "kunde_anonymisieren", "importieren", "neu_beginnen"}
 ROLLEN = ["Inhaber", "Mitarbeiter", "Nur ansehen"]
+
+# 3.23: Einzelrechte. Die Rolle gibt die Grundeinstellung vor; für Mitarbeiter und „Nur ansehen“ kann der Inhaber
+# jedes Recht einzeln geben oder nehmen (auch Inhaber-Rechte). Das Inhaber-Konto hat immer alle Rechte.
+RECHTE = [
+    ("kunden", "Kunden", "Kunden anlegen und ändern"),
+    ("kunden_loeschen", "Kunden", "Kunden löschen (ohne Rechnungen)"),
+    ("datenschutz", "Kunden", "Datenauskunft und Kundendaten löschen (anonymisieren)"),
+    ("kunden_export", "Kunden", "Kundenadressen exportieren (DHL-Adressbuch)"),
+    ("angebote", "Belege", "Angebote anlegen, ändern, senden, löschen"),
+    ("rechnungen", "Belege", "Rechnungen anlegen, ändern, senden, Entwürfe löschen"),
+    ("stornieren", "Belege", "Rechnungen stornieren"),
+    ("zahlungen", "Geld", "Zahlungen erfassen und bestätigen"),
+    ("zahlungen_loeschen", "Geld", "Zahlungen löschen, Rechnung „wieder offen“"),
+    ("mahnungen", "Geld", "Zahlungserinnerungen und Mahnungen erstellen und senden"),
+    ("versand", "Versand", "Versand: Paketschein, Sendungsnummer, Versandbestätigung"),
+    ("material", "Material", "Material pflegen, Spulen, Verbrauch, Inventur, Lager, Drucker-Wartung"),
+    ("ausgaben", "Geld", "Ausgaben erfassen, ändern, löschen, Fahrtenbuch"),
+    ("briefe", "Belege", "Briefe schreiben und senden, Briefvorlagen ändern"),
+    ("uebersicht", "Geld", "Übersicht: Einnahmen, Ausgaben, Gewinn, Export für die Steuerberatung"),
+    ("einstellungen", "Verwaltung", "Einstellungen, Logo, Drucker, Versandarten"),
+    ("benutzer", "Verwaltung", "Benutzer und Rechte verwalten"),
+    ("protokoll", "Verwaltung", "Änderungsprotokoll ansehen"),
+    ("doku", "Verwaltung", "Verfahrensdokumentation"),
+    ("sicherung", "Verwaltung", "Sicherung herunterladen, Updates einspielen"),
+    ("datenverwaltung", "Verwaltung", "Altdaten importieren, „Neu beginnen“"),
+]
+ALLE_RECHTE = [r[0] for r in RECHTE]
+ROLLEN_RECHTE = {
+    "Inhaber": set(ALLE_RECHTE),
+    "Mitarbeiter": {"kunden", "kunden_loeschen", "angebote", "rechnungen", "zahlungen", "mahnungen", "versand", "material",
+                    "ausgaben", "briefe", "uebersicht"},
+    "Nur ansehen": {"uebersicht", "protokoll", "doku"},
+}
+METHODE_RECHT = {
+    "speichere_kunde": "kunden", "loesche_kunde": "kunden_loeschen", "kunde_anonymisieren": "datenschutz",
+    "speichere_material": "material", "loesche_material": "material", "spulen_nachkaufen": "material",
+    "materialbuchung": "material", "bestand_korrigieren": "material", "materialkauf": "material",
+    "speichere_rechnung": "rechnungen", "loesche_rechnung": "rechnungen",
+    "speichere_ausgabe": "ausgaben", "loesche_ausgabe": "ausgaben",
+    "zahlung_erfassen": "zahlungen", "zahlung_loeschen": "zahlungen_loeschen", "stornieren": "stornieren",
+    "mahnung_erstellen": "mahnungen", "mahnung_versendet": "mahnungen",
+    "speichere_angebot": "angebote", "setze_angebot_status": "angebote", "loesche_angebot": "angebote",
+    "importieren": "datenverwaltung", "neu_beginnen": "datenverwaltung",
+    "versand_speichern": "versand", "versand_etikett_entfernen": "versand",
+    "speichere_brief": "briefe", "loesche_brief": "briefe", "brief_versendet": "briefe",
+    "speichere_briefvorlage": "briefe", "loesche_briefvorlage": "briefe",
+    "speichere_einstellungen": "einstellungen", "speichere_versandart": "einstellungen", "loesche_versandart": "einstellungen",
+    "drucker_speichern": "einstellungen", "benutzer_liste": "benutzer", "benutzer_speichern": "benutzer",
+    "protokoll": "protokoll", "bericht_daten": "uebersicht", "drucker_liste": "einstellungen",
+    "euer_daten": "uebersicht", "kontoauszug_einlesen": "zahlungen", "kontoauszug_offen": "zahlungen",
+    # 3.27
+    "material_bestellt": "material", "speichere_lagerartikel": "material", "loesche_lagerartikel": "material",
+    "lager_zugang": "material", "lager_korrektur": "material", "wartung_erledigt": "material", "speichere_wartung": "material",
+    "loesche_wartung": "material", "druckerstunden_setzen": "material", "als_angebot_kopieren": "angebote",
+    # 3.28: Fahrtenbuch (bucht Ausgaben)
+    "speichere_fahrt": "ausgaben", "loesche_fahrt": "ausgaben", "speichere_fahrtziel": "ausgaben", "loesche_fahrtziel": "ausgaben",
+    "fahrt_vorschlag_ignorieren": "ausgaben",
+}
+
+
+def rechte_von(b):
+    """Wirksame Rechte eines Benutzerkontos (Datenbankzeile oder dict)."""
+    rolle = b["rolle"]
+    if rolle == "Inhaber":
+        return set(ALLE_RECHTE)
+    roh = b["rechte"] if "rechte" in b.keys() else None
+    if roh:
+        try:
+            return {r for r in json.loads(roh) if r in ALLE_RECHTE}
+        except ValueError:
+            pass
+    return set(ROLLEN_RECHTE.get(rolle, set()))
+
+
+def hat(ich, recht):
+    return recht in (ich.get("rechte") or ())
 schreib_sperre = threading.Lock()
 
 
-def darf(rolle, methode, args=()):
-    """Rechte je Rolle – wird bei JEDER Anfrage auf dem Server geprüft."""
-    if methode in LESEND or methode in ("ich", "mail_texte", "mail_texte_beleg", "letzte_sicherung", "passwort_aendern",
-                                         "konstanten", "systemstatus", "stand", "drucker_status"):
+def darf(ich, methode, args=()):
+    """Rechte je Benutzer (3.23: Einzelrechte) – wird bei JEDER Anfrage auf dem Server geprüft."""
+    if methode in ("bericht_daten", "euer_daten", "auswertung"):
+        return hat(ich, "uebersicht")
+    if methode in ("fahrten", "fahrt", "fahrt_vorschlaege", "fahrtenbuch_daten"):
+        return hat(ich, "ausgaben") or hat(ich, "uebersicht")
+    if methode == "kontoauszug_offen":
+        return hat(ich, "zahlungen")
+    if methode == "kontoauszug_buchen":
+        # 3.25: Zahlungen zuordnen braucht „Zahlungen“, Abgänge als Ausgabe buchen zusätzlich „Ausgaben“
+        arten = {a.get("art") for a in (args[0] if args and isinstance(args[0], list) else []) if isinstance(a, dict)}
+        return hat(ich, "zahlungen") and ("ausgabe" not in arten or hat(ich, "ausgaben"))
+    if methode in LESEND or methode in ("ich", "mail_texte", "mail_texte_beleg", "mail_absender", "letzte_sicherung", "passwort_aendern",
+                                         "konstanten", "systemstatus", "stand", "drucker_status", "rechte_liste", "warteschlange"):
         return True
-    if rolle == "Inhaber":
-        return True
-    if rolle == "Nur ansehen":
-        return methode == "protokoll"
-    if rolle == "Mitarbeiter":
-        if methode in NUR_INHABER or methode.startswith("benutzer") or methode == "protokoll":
-            return False
-        if methode == "setze_status" and len(args) > 1 and args[1] == "Storniert":
-            return False
-        return methode in SCHREIBEND
-    return False
+    if methode in ("arbeitszeit_speichern", "arbeitszeit_loeschen"):     # 3.38
+        return hat(ich, "rechnungen") or hat(ich, "angebote")
+    if methode in ("ntfy_test", "sicherung_pruefen"):
+        return hat(ich, "einstellungen")
+    if methode in ("onedrive_sicherungen", "wiederherstellung_status"):     # 3.39
+        return hat(ich, "sicherung")
+    if methode == "drucker_licht":       # 3.35
+        return hat(ich, "material") or hat(ich, "einstellungen")
+    if methode == "wareneingang":
+        mit_ausgabe = bool(len(args) > 1 and isinstance(args[1], dict) and args[1].get("als_ausgabe"))
+        return hat(ich, "material") and (not mit_ausgabe or hat(ich, "ausgaben"))
+    if methode in ("anfragen", "anfrage", "anfrage_status"):          # 3.43
+        return hat(ich, "angebote") or hat(ich, "rechnungen")
+    if methode == "anfrage_zu_angebot":
+        return hat(ich, "angebote")
+    if methode in ("website_status", "website_abrufen"):
+        return hat(ich, "einstellungen")
+    if methode in ("auftragsdatei_website", "website_fotos"):         # 3.50: Galerie der Website
+        return hat(ich, "einstellungen")
+    if methode in ("auftrag_stufe", "auftragsdatei_loeschen", "auftrag_drucker", "auftrag_verschieben"):
+        return hat(ich, "rechnungen") or hat(ich, "angebote") or hat(ich, "versand")
+    if methode == "angebot_in_rechnung":
+        return hat(ich, "angebote") and hat(ich, "rechnungen")
+    if methode == "setze_status":
+        ziel = args[1] if len(args) > 1 else ""
+        return hat(ich, "stornieren" if ziel == "Storniert" else "rechnungen")
+    recht = METHODE_RECHT.get(methode)
+    return bool(recht) and hat(ich, recht)
 
 
 # --------------------------------------------------------------------------
@@ -197,7 +313,7 @@ FELDNAMEN = {"kdnr": "Kunden-Nr.", "name": "Name", "ansprechpartner": "Ansprechp
              "aufschlag": "Aufschlag", "mail_betreff": "Mail-Betreff", "mail_text": "Mail-Text", "einleitung": "Einleitungssatz",
              "schluss": "Schlusssatz", "pdf_ordner": "PDF-Ordner", "datum": "Datum", "lieferant": "Lieferant",
              "beschreibung": "Beschreibung", "kategorie": "Kategorie", "betrag": "Betrag", "vorsteuer": "darin USt",
-             "belegnr": "Beleg-Nr."}
+             "belegnr": "Beleg-Nr.", "empfaenger": "Empfänger", "betreff": "Betreff", "text": "Text"}
 
 
 def _kurz(v):
@@ -268,6 +384,30 @@ def protokolliere_aenderung(db, wer, methode, args, vorher, ergebnis):
         if vorher["status"] != args[1]:
             schreibe_protokoll(con, wer, f"Rechnung {args[1].lower()}" if args[1] != "Versendet" else "Rechnung versendet",
                                vorher["nr"], f"Status: {vorher['status']} → {args[1]} ({kern.euro(vorher['brutto'])})")
+    elif methode == "speichere_brief":
+        b = zeile(db.brief(ergebnis))
+        objekt = f"{b['nr']} {b['betreff']}"
+        empf = (b["empfaenger"].splitlines() or [""])[0]
+        if vorher:
+            diff = unterschiede({k: vorher.get(k) for k in ("datum", "empfaenger", "betreff", "text")},
+                                {k: b.get(k) for k in ("datum", "empfaenger", "betreff", "text")})
+            if diff:
+                schreibe_protokoll(con, wer, "Brief geändert", objekt, diff)
+        else:
+            schreibe_protokoll(con, wer, "Brief angelegt", objekt, f"an {empf}")
+    elif methode == "loesche_brief" and vorher:
+        schreibe_protokoll(con, wer, "Brief gelöscht", f"{vorher['nr']} {vorher['betreff']}")
+    elif methode == "brief_versendet" and vorher and not vorher.get("versendet_am"):
+        schreibe_protokoll(con, wer, "Brief versendet", f"{vorher['nr']} {vorher['betreff']}")
+    elif methode == "speichere_briefvorlage":
+        schreibe_protokoll(con, wer, "Briefvorlage gespeichert", str(args[0].get("name") or ""))
+    elif methode == "loesche_briefvorlage" and vorher:
+        schreibe_protokoll(con, wer, "Briefvorlage gelöscht", vorher["name"])
+    elif methode == "speichere_versandart":
+        schreibe_protokoll(con, wer, "Versandart gespeichert", str(args[0].get("name") or ""),
+                           f"{args[0].get('dienst')}, {kern.euro(kern.zahl(args[0].get('preis'), 0))}")
+    elif methode == "loesche_versandart":
+        schreibe_protokoll(con, wer, "Versandart gelöscht", f"Nr. {args[0]}")
     elif methode == "speichere_ausgabe":
         a = zeile(db.ausgabe(ergebnis))
         objekt = f"{kern.datum_de(a['datum'])} {a['lieferant']}"
@@ -280,6 +420,70 @@ def protokolliere_aenderung(db, wer, methode, args, vorher, ergebnis):
     elif methode == "loesche_ausgabe" and vorher:
         schreibe_protokoll(con, wer, "Ausgabe gelöscht", f"{kern.datum_de(vorher['datum'])} {vorher['lieferant']}",
                            f"{vorher['kategorie']}, {kern.euro(vorher['betrag'])}" + (" (Beleg aufbewahrt)" if vorher.get("beleg_datei") else ""))
+    elif methode == "material_bestellt":
+        m = db.material(args[0])
+        schreibe_protokoll(con, wer, "Material bestellt" if kern.zahl(args[1], 0) > 0 else "Bestell-Merker entfernt",
+                           f"{m['matnr']} {m['bezeichnung']}" if m else "", f"{args[1]} Spule(n)" if kern.zahl(args[1], 0) > 0 else "")
+    elif methode == "wareneingang":
+        m = db.material(args[0])
+        schreibe_protokoll(con, wer, "Wareneingang Filament", f"{m['matnr']} {m['bezeichnung']}" if m else "",
+                           f"{args[1].get('anzahl')} Spule(n)" + (f", Ausgabe {kern.euro(kern.zahl(args[1].get('betrag')))}"
+                                                                  if args[1].get("als_ausgabe") else ""))
+    elif methode == "anfrage_zu_angebot":
+        schreibe_protokoll(con, wer, "Angebot aus Anfrage", f"Angebot {ergebnis['nr']}",
+                           "neuer Kunde angelegt" if ergebnis.get("kunde_neu") else "")
+    elif methode == "anfrage_status":
+        schreibe_protokoll(con, wer, "Anfrage", ergebnis, f"→ {args[1]}" + (f" ({args[2]})" if len(args) > 2 and args[2] else ""))
+    elif methode == "auftrag_drucker":
+        schreibe_protokoll(con, wer, "Warteschlange", f"{'Angebot' if args[0] == 'angebot' else 'Rechnung'} {ergebnis}",
+                           f"→ {args[2]}" if args[2] else "Drucker entfernt")
+    elif methode == "auftrag_stufe":
+        schreibe_protokoll(con, wer, "Auftragstafel", f"{'Angebot' if args[0] == 'angebot' else 'Rechnung'} {ergebnis}", f"→ {args[2]}")
+    elif methode == "als_angebot_kopieren":
+        a = db.angebot(ergebnis)
+        schreibe_protokoll(con, wer, "Nachbestellung angelegt", f"Angebot {a['nr']}",
+                           f"aus {'Rechnung' if args[0] == 'rechnung' else 'Angebot'} Nr. {args[1]}")
+    elif methode == "auftragsdatei_loeschen":
+        schreibe_protokoll(con, wer, "Auftragsdatei gelöscht", "", ergebnis)
+        _galerie_bald()
+    elif methode == "auftragsdatei_website":
+        schreibe_protokoll(con, wer, "Foto für Website freigegeben" if args[1] else "Foto von Website genommen",
+                           ergebnis.get("name") or "", ergebnis.get("website_titel") or "")
+        _galerie_bald()
+    elif methode in ("speichere_lagerartikel", "loesche_lagerartikel", "lager_zugang", "lager_korrektur"):
+        lid = ergebnis if methode == "speichere_lagerartikel" else args[0]
+        a = db.lagerartikel_eins(lid)
+        name = f"{a['artnr']} {a['bezeichnung']}" if a else ""
+        text = {"speichere_lagerartikel": ("Lagerartikel gespeichert", ""),
+                "loesche_lagerartikel": ("Lagerartikel " + str(ergebnis), ""),
+                "lager_zugang": ("Lagerzugang", f"+{kern.zahl_de(ergebnis, 0)} Stück"),
+                "lager_korrektur": ("Lager-Inventur", f"{'+' if (ergebnis or 0) > 0 else ''}{kern.zahl_de(ergebnis or 0, 0)} Stück")}[methode]
+        schreibe_protokoll(con, wer, text[0], name, text[1])
+    elif methode == "speichere_fahrt":
+        f = db.fahrt(ergebnis)
+        schreibe_protokoll(con, wer, "Fahrt " + ("geändert" if args[1:] and args[1] else "eingetragen"),
+                           f"{kern.datum_de(f['datum'])} {f['ziel']}", f"{f['zweck']}, {kern.zahl_de(f['km'], 1)} km")
+    elif methode == "loesche_fahrt":
+        schreibe_protokoll(con, wer, "Fahrt gelöscht", ergebnis, "")
+    elif methode in ("speichere_fahrtziel", "loesche_fahrtziel"):
+        schreibe_protokoll(con, wer, "Fahrtziel " + ("gespeichert" if methode == "speichere_fahrtziel" else "entfernt"),
+                           (args[0].get("name") if isinstance(args[0], dict) else ""), "")
+    elif methode == "fahrt_vorschlag_ignorieren":
+        schreibe_protokoll(con, wer, "Paketfahrt-Vorschlag ausgeblendet", str(args[0]), "")
+    elif methode in ("wartung_erledigt", "speichere_wartung", "loesche_wartung", "druckerstunden_setzen"):
+        if methode == "wartung_erledigt":
+            schreibe_protokoll(con, wer, "Wartung erledigt", ergebnis, "")
+        elif methode == "druckerstunden_setzen":
+            schreibe_protokoll(con, wer, "Druckstunden gesetzt", args[0], f"{kern.zahl_de(ergebnis, 1)} h → {args[1]} h")
+        else:
+            schreibe_protokoll(con, wer, "Wartungsaufgabe " + ("gespeichert" if methode == "speichere_wartung" else "entfernt"), "", "")
+    elif methode == "kontoauszug_einlesen" and ergebnis:
+        schreibe_protokoll(con, wer, "Kontoauszug eingelesen", str(args[1] or "").replace("\\", "/").rsplit("/", 1)[-1][:80] if len(args) > 1 else "",
+                           f"{len(ergebnis['umsaetze'])} Umsätze, davon {ergebnis['neu']} neu")
+    elif methode == "kontoauszug_buchen" and ergebnis:
+        teile = [f"{ergebnis['zahlungen']} Zahlung(en)", f"{ergebnis['ausgaben']} Ausgabe(n)", f"{ergebnis['ignoriert']} privat/ignoriert"]
+        schreibe_protokoll(con, wer, "Kontoauszug abgeglichen", "", ", ".join(teile) +
+                           (": " + "; ".join(ergebnis["details"]) if ergebnis["details"] else ""))
     elif methode == "zahlung_erfassen" and vorher:
         z = con.execute("SELECT * FROM zahlungen WHERE id=?", (ergebnis,)).fetchone()
         r = zeile(db.rechnung(vorher["id"]))
@@ -363,6 +567,13 @@ def vorher_lesen(db, methode, args):
             return zeile(db.rechnung(args[2]))
         if methode in ("setze_status", "loesche_rechnung"):
             return zeile(db.rechnung(args[0]))
+        if methode == "speichere_brief" and len(args) > 1 and args[1]:
+            return zeile(db.brief(args[1]))
+        if methode in ("loesche_brief", "brief_versendet"):
+            return zeile(db.brief(args[0]))
+        if methode == "loesche_briefvorlage":
+            r = db.con.execute("SELECT * FROM briefvorlagen WHERE id=?", (args[0],)).fetchone()
+            return dict(r) if r else None
         if methode in ("zahlung_erfassen", "stornieren", "mahnung_erstellen"):
             return zeile(db.rechnung(args[0]))
         if methode == "zahlung_loeschen":
@@ -418,6 +629,11 @@ def archiv_ziel(db, art, bid):
             return None
         r = db.rechnung(m["rechnung_id"])
         return kern.monatsordner(archiv_ordner(), m["datum"]) / belege_pdf.dateiname("Mahnung", r["nr"], m["stufe"])
+    if art == "Quittung":     # 3.54: Quittung einer Barzahlung – einmal erzeugt, dann archiviert
+        z = db.con.execute("SELECT datum, betrag FROM zahlungen WHERE id=?", (bid,)).fetchone()
+        if not z or z["betrag"] <= 0:
+            return None
+        return kern.monatsordner(archiv_ordner(), z["datum"]) / belege_pdf.quittung_daten(db, bid)["dateiname"]
     return None
 
 
@@ -498,8 +714,697 @@ def systemstatus():
         warnungen.append(f"Die letzte erfolgreiche OneDrive-Sicherung ist {int(s['alter_stunden'] // 24)} Tag(e) alt ({s.get('zeit')}).")
     if frei < 1e9:
         warnungen.append(f"Auf dem {'PC' if EINZELPLATZ else 'Raspberry Pi'} ist nur noch {st['speicher_frei_gb']} GB Speicher frei.")
+    # 3.38: Prüfung der Sicherung und Kleinunternehmer-Grenze
+    p = pruefung_lesen()
+    st["pruefung"] = p
+    if p and not p.get("ok") and not p.get("laeuft"):
+        warnungen.append(f"Prüfung der OneDrive-Sicherung ({p.get('zeit', '')}): {p.get('meldung', 'fehlgeschlagen')}")
+    try:
+        db = neue_db()
+        try:
+            warnungen += db.ku_pruefung()["warnungen"]
+        finally:
+            db.con.close()
+    except Exception:
+        pass
     st["warnungen"] = warnungen
     return st
+
+
+# --------------------------------------------------------------------------
+# 3.38: Benachrichtigungen aufs Handy (ntfy) – ohne Kundennamen, das Thema ist nur durch seinen Namen geschützt
+# --------------------------------------------------------------------------
+def ntfy_senden(titel, text, prio=3, tags=None, test=False):
+    import urllib.request
+    db = neue_db()
+    try:
+        e = db.einstellungen()
+    finally:
+        db.con.close()
+    thema = (e.get("ntfy_thema") or "").strip()
+    server = (e.get("ntfy_server") or "https://ntfy.sh").strip().rstrip("/")
+    if not thema:
+        return False, "Kein Thema eingetragen (Einstellungen → Benachrichtigungen)."
+    if not re.fullmatch(r"[A-Za-z0-9_-]{8,64}", thema):
+        return False, "Das Thema darf nur Buchstaben, Ziffern, - und _ enthalten (8–64 Zeichen)."
+    daten = json.dumps({"topic": thema, "title": titel, "message": text, "priority": prio, "tags": tags or []}).encode("utf-8")
+    try:
+        req = urllib.request.Request(server, data=daten, headers={"Content-Type": "application/json"}, method="POST")
+        with urllib.request.urlopen(req, timeout=15) as r:
+            r.read()
+        return True, f"Gesendet an {server}/{thema}"
+    except Exception as ex:
+        if not test:
+            log(f"Benachrichtigung nicht gesendet: {ex}")
+        return False, f"Senden fehlgeschlagen: {ex}"
+
+
+def _benachrichtigungen():
+    """Alle 20 Sekunden: Druck fertig, Störung/Pause, Sicherung fehlgeschlagen → Nachricht (einmal je Ereignis)."""
+    alt = {}
+    gemeldet_fehler = {}
+    letzte_sicherung = None
+    while True:
+        time.sleep(20)
+        try:
+            db = neue_db()
+            try:
+                e = db.einstellungen()
+            finally:
+                db.con.close()
+            if not (e.get("ntfy_thema") or "").strip():
+                continue
+            for d in drucker_zustaende():
+                name, st = d.get("name", ""), d.get("status")
+                vorher = alt.get(name)
+                wofuer = f" ({d['auftrag']})" if d.get("auftrag") else ""
+                if e.get("ntfy_fertig") == "1" and st == "FINISH" and vorher in ("RUNNING", "PAUSE", "PREPARE"):
+                    ntfy_senden(f"{name}: Druck fertig", f"Druck fertig{wofuer} – Druckplatte abnehmen.", 4, ["white_check_mark"])
+                if e.get("ntfy_stoerung") == "1" and d.get("verbunden"):
+                    neu = set(d.get("fehlercodes") or []) - gemeldet_fehler.get(name, set())
+                    texte = {f["code"]: f["text"] for f in d.get("fehler_texte") or []}
+                    for c in neu:
+                        ntfy_senden(f"{name}: Störung", (texte.get(c) or "Fehler am Drucker") + f" ({c})", 5, ["warning"])
+                    gemeldet_fehler[name] = set(d.get("fehlercodes") or [])
+                    if st == "FAILED" and vorher not in ("FAILED", None):
+                        ntfy_senden(f"{name}: Druck abgebrochen", f"Der Druck wurde abgebrochen{wofuer}.", 5, ["x"])
+                    if st == "PAUSE" and vorher != "PAUSE" and (d.get("phase") or "").startswith("Pause"):
+                        ntfy_senden(f"{name}: {d['phase']}", f"Der Drucker wartet{wofuer}.", 4, ["pause_button"])
+                if d.get("verbunden"):
+                    alt[name] = st
+            if e.get("ntfy_sicherung") == "1":
+                s = systemstatus().get("sicherung") or {}
+                if s and not s.get("ok") and s.get("zeit") != letzte_sicherung:
+                    ntfy_senden("Sicherung fehlgeschlagen", s.get("meldung") or "Die OneDrive-Sicherung hat nicht geklappt.", 4, ["floppy_disk"])
+                letzte_sicherung = s.get("zeit") if s and not s.get("ok") else None
+        except Exception as ex:
+            log(f"Benachrichtigungen: {ex}")
+
+
+# --------------------------------------------------------------------------
+# 3.38: Sicherung prüfen – lässt sich die OneDrive-Sicherung wirklich zurückspielen?
+# --------------------------------------------------------------------------
+PRUEF_DATEI = "sicherungspruefung.json"
+
+
+def pruefung_lesen():
+    try:
+        return json.loads((kern.daten_ordner() / PRUEF_DATEI).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def _pruefung_schreiben(d):
+    p = kern.daten_ordner() / PRUEF_DATEI
+    tmp = p.with_suffix(".tmp")
+    tmp.write_text(json.dumps(d, ensure_ascii=False, indent=1), encoding="utf-8")
+    tmp.replace(p)
+
+
+_PRUEF_SPERRE = threading.Lock()
+
+
+def sicherung_pruefen():
+    """Neueste Datenbank-Sicherung aus OneDrive holen und prüfen; Belege und Rechnungs-PDFs auf Vollständigkeit prüfen."""
+    import shutil
+    import subprocess
+    import tempfile
+    if not _PRUEF_SPERRE.acquire(blocking=False):
+        return
+    jetzt = dt.datetime.now()
+    erg = {"zeit": jetzt.strftime("%d.%m.%Y %H:%M"), "zeitstempel": time.time(), "ok": False, "punkte": [], "meldung": ""}
+    try:
+        _pruefung_schreiben(dict(erg, laeuft=True, meldung="Prüfung läuft …"))
+        if EINZELPLATZ:
+            return _sicherung_pruefen_einzelplatz(erg, jetzt)
+        rclone = shutil.which("rclone")
+        ziel = os.environ.get("RCLONE_ZIEL", "onedrive:3D-Druck-Verwaltung")
+        if not rclone:
+            raise RuntimeError("rclone ist nicht installiert – OneDrive-Sicherung nicht eingerichtet?")
+        def rc(*args, timeout=900):
+            return subprocess.run([rclone, *args], capture_output=True, text=True, timeout=timeout)
+        r = rc("lsf", "-R", "--files-only", "--include", "daten_*.db", f"{ziel}/Sicherungen")
+        if r.returncode != 0:
+            raise RuntimeError("OneDrive nicht erreichbar: " + (r.stderr.strip().splitlines() or ["?"])[-1][:200])
+        dateien = [z.strip() for z in r.stdout.splitlines() if z.strip().endswith(".db")]
+        if not dateien:
+            raise RuntimeError("In OneDrive liegt keine Datenbank-Sicherung.")
+        neueste = max(dateien, key=lambda z: os.path.basename(z))
+        m = re.search(r"(\d{4}-\d{2}-\d{2})", os.path.basename(neueste))
+        alter = (jetzt.date() - dt.date.fromisoformat(m.group(1))).days if m else None
+        erg["punkte"].append(f"Neueste Sicherung: {os.path.basename(neueste)}" + (f" ({alter} Tag(e) alt)" if alter is not None else ""))
+        probleme = []
+        if alter is not None and alter > 3:
+            probleme.append(f"die neueste Sicherung ist {alter} Tage alt")
+        with tempfile.TemporaryDirectory() as tmp:
+            test = Path(tmp) / "test.db"
+            r = rc("copyto", f"{ziel}/Sicherungen/{neueste}", str(test))
+            if r.returncode != 0 or not test.exists():
+                raise RuntimeError("Sicherung ließ sich nicht herunterladen.")
+            con = sqlite3.connect(str(test))
+            try:
+                ic = con.execute("PRAGMA integrity_check").fetchone()[0]
+                if ic != "ok":
+                    probleme.append(f"Datenbank beschädigt ({ic[:80]})")
+                zahlen = {t: con.execute(f"SELECT COUNT(*), COALESCE(MAX(id),0) FROM {t}").fetchone() for t in ("rechnungen", "kunden", "ausgaben")}
+            finally:
+                con.close()
+            db = neue_db()
+            try:
+                for t, (anz, maxid) in zahlen.items():
+                    live = db.con.execute(f"SELECT COUNT(*) FROM {t} WHERE id<=?", (maxid,)).fetchone()[0]
+                    erg["punkte"].append(f"{t.capitalize()}: {anz} in der Sicherung")
+                    if live and anz < live * 0.95:
+                        probleme.append(f"in der Sicherung fehlen {t} ({anz} statt {live})")
+            finally:
+                db.con.close()
+            erg["punkte"].append("Datenbank lässt sich öffnen und ist unbeschädigt" if ic == "ok" else "Datenbank beschädigt")
+        for lokal, entfernt, name, extra in ((belege_ordner(), f"{ziel}/Belege", "Belege", []),
+                                              (archiv_ordner(), f"{ziel}/Rechnungen", "Rechnungs-PDFs", ["--include", "*.{pdf,xml}"])):
+            if not Path(lokal).exists():
+                continue
+            r = rc("check", str(lokal), entfernt, "--one-way", "--size-only", *extra)
+            fehlt = len(re.findall(r"not in|ERROR", r.stderr))
+            if r.returncode == 0:
+                erg["punkte"].append(f"{name}: vollständig in OneDrive")
+            else:
+                probleme.append(f"{name}: {fehlt or 'einige'} Datei(en) fehlen in OneDrive")
+        erg["ok"] = not probleme
+        erg["meldung"] = "Sicherung in Ordnung – sie ließe sich zurückspielen." if not probleme else "; ".join(probleme)
+    except Exception as ex:
+        erg["meldung"] = str(ex)[:300]
+    finally:
+        _pruefung_schreiben(erg)
+        _PRUEF_SPERRE.release()
+        if not erg["ok"]:
+            log(f"Sicherungsprüfung: {erg['meldung']}")
+            try:
+                db = neue_db()
+                try:
+                    an = db.einstellungen().get("ntfy_sicherung") == "1"
+                finally:
+                    db.con.close()
+                if an:
+                    ntfy_senden("Sicherung nicht in Ordnung", erg["meldung"], 4, ["floppy_disk"])
+            except Exception:
+                pass
+
+
+def _sicherung_pruefen_einzelplatz(erg, jetzt):
+    """Ohne Raspberry Pi: die Kopie im OneDrive-Ordner dieses PCs prüfen (statt über rclone)."""
+    od = onedrive_ordner()
+    if not od or not (od / "3D-Druck-Verwaltung" / "Sicherungen").is_dir():
+        raise RuntimeError("Im OneDrive-Ordner dieses PCs liegt noch keine Sicherung (OneDrive angemeldet?).")
+    z = od / "3D-Druck-Verwaltung"
+    dateien = sorted((z / "Sicherungen").glob("daten_*.db"))
+    if not dateien:
+        raise RuntimeError("Im OneDrive-Ordner liegt keine Datenbank-Sicherung.")
+    neueste = dateien[-1]
+    m = re.search(r"(\d{4}-\d{2}-\d{2})", neueste.name)
+    alter = (jetzt.date() - dt.date.fromisoformat(m.group(1))).days if m else None
+    erg["punkte"].append(f"Neueste Sicherung: {neueste.name}" + (f" ({alter} Tag(e) alt)" if alter is not None else ""))
+    probleme = []
+    if alter is not None and alter > 3:
+        probleme.append(f"die neueste Sicherung ist {alter} Tage alt")
+    import shutil
+    import tempfile
+    with tempfile.TemporaryDirectory() as tmp:          # Kopie prüfen – im OneDrive-Ordner nichts anlegen
+        test = Path(tmp) / "test.db"
+        shutil.copy2(neueste, test)
+        con = sqlite3.connect(str(test))
+        try:
+            ic = con.execute("PRAGMA integrity_check").fetchone()[0]
+            if ic != "ok":
+                probleme.append(f"Datenbank beschädigt ({ic[:80]})")
+            zahlen = {t: con.execute(f"SELECT COUNT(*), COALESCE(MAX(id),0) FROM {t}").fetchone() for t in ("rechnungen", "kunden", "ausgaben")}
+        finally:
+            con.close()
+    db = neue_db()
+    try:
+        for t, (anz, maxid) in zahlen.items():
+            live = db.con.execute(f"SELECT COUNT(*) FROM {t} WHERE id<=?", (maxid,)).fetchone()[0]
+            erg["punkte"].append(f"{t.capitalize()}: {anz} in der Sicherung")
+            if live and anz < live * 0.95:
+                probleme.append(f"in der Sicherung fehlen {t} ({anz} statt {live})")
+    finally:
+        db.con.close()
+    erg["punkte"].append("Datenbank lässt sich öffnen und ist unbeschädigt" if ic == "ok" else "Datenbank beschädigt")
+    for lokal, entfernt, name in ((belege_ordner(), z / "Belege", "Belege"), (archiv_ordner(), z / "Rechnungen", "Rechnungs-PDFs")):
+        lokal = Path(lokal)
+        if not lokal.exists():
+            continue
+        fehlt = sum(1 for f in lokal.rglob("*") if f.is_file() and not (entfernt / f.relative_to(lokal)).exists())
+        if fehlt:
+            probleme.append(f"{name}: {fehlt} Datei(en) fehlen im OneDrive-Ordner")
+        else:
+            erg["punkte"].append(f"{name}: vollständig im OneDrive-Ordner")
+    erg["ok"] = not probleme
+    erg["meldung"] = "Sicherung in Ordnung – sie ließe sich zurückholen." if not probleme else "; ".join(probleme)
+
+
+def _sicherung_woechentlich():
+    while True:
+        p = pruefung_lesen()
+        if not p or time.time() - p.get("zeitstempel", 0) > 7 * 86400 or (p.get("laeuft") and time.time() - p.get("zeitstempel", 0) > 3600):
+            # ein paar Minuten nach dem Start bzw. nachts nach der Sicherung (02:30)
+            if dt.datetime.now().hour in (4, 5, 6) or not p:
+                sicherung_pruefen()
+        time.sleep(1800)
+
+
+# --------------------------------------------------------------------------
+# 3.43: Anfragen von der Website abholen (das Formular auf der Website legt sie dort ab)
+# --------------------------------------------------------------------------
+WEBSITE_STATUS = {"letzter_abruf": "", "meldung": "", "ok": None, "neu": 0}
+_WEBSITE_SPERRE = threading.Lock()
+
+
+def _website_zugang_datei():
+    return kern.daten_ordner() / "website_zugang.json"
+
+
+def _website_zugang():
+    try:
+        return json.loads(_website_zugang_datei().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def _website_zugang_schreiben(d):
+    f = _website_zugang_datei()
+    tmp = f.with_suffix(".tmp")
+    tmp.write_text(json.dumps(d), encoding="utf-8")
+    try:
+        os.chmod(tmp, 0o600)
+    except OSError:
+        pass
+    tmp.replace(f)
+
+
+def website_status():
+    z = _website_zugang()
+    db = neue_db()
+    try:
+        neu = db.con.execute("SELECT COUNT(*) FROM anfragen WHERE status='Neu'").fetchone()[0]
+        url = db.einstellungen().get("website_anfragen_url") or ""
+        fotos = db.con.execute("SELECT COUNT(*) FROM auftragsdateien WHERE website=1").fetchone()[0]
+    finally:
+        db.con.close()
+    return dict(WEBSITE_STATUS, eingerichtet=bool(z.get("token")), erstellt=z.get("erstellt", ""), url=url, offen=neu, galerie_fotos=fotos)
+
+
+def _website_post(url, felder, timeout=30):
+    import urllib.request
+    daten = urllib.parse.urlencode(felder).encode("ascii")
+    req = urllib.request.Request(url, data=daten, method="POST",
+                                 headers={"Content-Type": "application/x-www-form-urlencoded", "User-Agent": f"3D-Druck-Verwaltung/{VERSION}"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return r.read()
+
+
+def anfragen_abholen(manuell=False):
+    """Neue Anfragen holen, eintragen, auf dem Webspace löschen. Gibt {"neu": n, "meldung": …} zurück."""
+    import urllib.error
+    z = _website_zugang()
+    if not z.get("token"):
+        if manuell:
+            raise ValueError("Noch nicht eingerichtet: zuerst die Zugangsdatei herunterladen und auf den Webspace laden.")
+        return {"neu": 0, "meldung": "nicht eingerichtet"}
+    db = neue_db()
+    try:
+        url = (db.einstellungen().get("website_anfragen_url") or "").strip()
+    finally:
+        db.con.close()
+    if not url.startswith(("https://", "http://127.0.0.1:", "http://localhost:")):
+        raise ValueError("Die Adresse der Abholstelle muss mit https:// beginnen.") if manuell else ValueError("keine https-Adresse")
+    if not _WEBSITE_SPERRE.acquire(blocking=False):
+        return {"neu": 0, "meldung": "läuft schon"}
+    neu, fehler = 0, ""
+    try:
+        try:
+            antwort = json.loads(_website_post(url, {"token": z["token"], "aktion": "liste"}).decode("utf-8"))
+        except urllib.error.HTTPError as ex:
+            fehler = {403: "Schlüssel passt nicht – Zugangsdatei neu herunterladen und hochladen.",
+                      503: "Auf dem Webspace fehlt die Zugangsdatei anfragen/konfig.php.",
+                      404: "Abholstelle nicht gefunden – ist anfrage-abholen.php hochgeladen?"}.get(ex.code, f"Webspace meldet Fehler {ex.code}.")
+            antwort = None
+        except Exception as ex:
+            fehler = f"Website nicht erreichbar: {ex}"[:200]
+            antwort = None
+        for a in (antwort or {}).get("anfragen", []):
+            ext = str(a.get("id") or "")
+            if not re.fullmatch(r"\d{8}-\d{6}-[0-9a-f]{8}", ext):
+                continue
+            daten = None
+            if a.get("datei"):
+                try:
+                    daten = _website_post(url, {"token": z["token"], "aktion": "datei", "id": ext}, timeout=120)
+                except Exception as ex:
+                    fehler = f"Datei zu einer Anfrage nicht geladen: {ex}"[:200]
+                    continue                       # beim nächsten Mal noch einmal versuchen
+            db = neue_db()
+            try:
+                qid = db.anfrage_eintragen(a, daten)
+                if qid:
+                    neu += 1
+                    with db.con:
+                        schreibe_protokoll(db.con, "Website", "Neue Anfrage", a.get("name") or "", (a.get("wunsch") or "")[:120])
+            finally:
+                db.con.close()
+            try:
+                _website_post(url, {"token": z["token"], "aktion": "quittung", "id": ext})
+            except Exception as ex:
+                fehler = f"Anfrage abgeholt, aber auf dem Webspace nicht gelöscht: {ex}"[:200]
+        if neu:
+            db = neue_db()
+            try:
+                an = db.einstellungen().get("ntfy_anfrage") == "1"
+            finally:
+                db.con.close()
+            if an:
+                ntfy_senden("Neue Anfrage", f"{neu} neue Anfrage{'n' if neu > 1 else ''} über die Website – Aufträge → Angefragt",
+                            prio=3, tags=["envelope"])
+        WEBSITE_STATUS.update(letzter_abruf=dt.datetime.now().isoformat(timespec="seconds"), ok=not fehler,
+                              meldung=fehler or (f"{neu} neue Anfrage(n) abgeholt." if neu else "Keine neuen Anfragen."), neu=neu)
+        if fehler:
+            log(f"Website-Anfragen: {fehler}")
+        return {"neu": neu, "meldung": WEBSITE_STATUS["meldung"], "ok": not fehler}
+    finally:
+        _WEBSITE_SPERRE.release()
+
+
+# --------------------------------------------------------------------------
+# 3.50: Galerie der Website – freigegebene Auftragsfotos nach galerie.php hochladen
+# --------------------------------------------------------------------------
+_GALERIE_SPERRE = threading.Lock()
+
+
+def _multipart_post(url, felder, dateien, timeout=60):
+    import urllib.request
+    import uuid
+    grenze = "----dv" + uuid.uuid4().hex
+    teile = []
+    for k, v in felder.items():
+        teile.append(f'--{grenze}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode("utf-8"))
+    for k, (name, daten, typ) in dateien.items():
+        teile.append(f'--{grenze}\r\nContent-Disposition: form-data; name="{k}"; filename="{name}"\r\nContent-Type: {typ}\r\n\r\n'.encode("utf-8")
+                     + daten + b"\r\n")
+    teile.append(f"--{grenze}--\r\n".encode())
+    req = urllib.request.Request(url, data=b"".join(teile), method="POST",
+                                 headers={"Content-Type": f"multipart/form-data; boundary={grenze}", "User-Agent": f"3D-Druck-Verwaltung/{VERSION}"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return r.read()
+
+
+def _webbild(pfad):
+    """Foto für die Website: max. 1600 px, JPEG – ohne EXIF (keine GPS-Daten, kein Handymodell)."""
+    import io
+    from PIL import Image, ImageOps
+    with Image.open(pfad) as b:
+        b = ImageOps.exif_transpose(b)
+        if b.mode in ("RGBA", "LA", "P"):
+            b = b.convert("RGBA")
+            g = Image.new("RGB", b.size, (255, 255, 255))
+            g.paste(b, mask=b.split()[-1])
+            b = g
+        elif b.mode != "RGB":
+            b = b.convert("RGB")
+        b.thumbnail((1600, 1600), Image.LANCZOS)
+        puffer = io.BytesIO()
+        b.save(puffer, "JPEG", quality=82, optimize=True, progressive=True)
+        return puffer.getvalue()
+
+
+def _galerie_stand(f):
+    import hashlib
+    return hashlib.sha256(f"{f['id']}|{f['datei']}|{f.get('website_titel') or ''}|{f.get('website_material') or ''}".encode("utf-8")).hexdigest()[:16]
+
+
+def galerie_abgleichen(manuell=False):
+    """Freigegebene Fotos hochladen, geänderte ersetzen, zurückgenommene/gelöschte auf dem Webspace entfernen."""
+    import urllib.error
+    z = _website_zugang()
+    if not z.get("token"):
+        return {"ok": False, "meldung": "nicht eingerichtet"}
+    db = neue_db()
+    try:
+        url = (db.einstellungen().get("website_anfragen_url") or "").strip()
+        fotos = db.website_fotos()
+        pfade = {f["id"]: db.auftragsdatei_pfad(f["id"])[1] for f in fotos}
+    finally:
+        db.con.close()
+    if not url.startswith(("https://", "http://127.0.0.1:", "http://localhost:")):
+        return {"ok": False, "meldung": "keine https-Adresse"}
+    gurl = url.rsplit("/", 1)[0] + "/galerie.php"
+    if not _GALERIE_SPERRE.acquire(blocking=False):
+        return {"ok": True, "meldung": "läuft schon"}
+    hoch = weg = 0
+    fehler = ""
+    try:
+        try:
+            liste = json.loads(_website_post(gurl, {"token": z["token"], "aktion": "liste"}).decode("utf-8")).get("bilder", [])
+        except urllib.error.HTTPError as ex:
+            fehler = {404: "galerie.php fehlt auf dem Webspace – Website-Paket hochladen.",
+                      403: "Schlüssel passt nicht – Zugangsdatei neu herunterladen und hochladen.",
+                      503: "Auf dem Webspace fehlt die Zugangsdatei anfragen/konfig.php."}.get(ex.code, f"Webspace meldet Fehler {ex.code}.")
+            liste = None
+        except Exception as ex:
+            fehler = f"Website nicht erreichbar: {ex}"[:200]
+            liste = None
+        if liste is not None:
+            dort = {str(b.get("id")): b.get("stand") for b in liste if isinstance(b, dict)}
+            soll = {str(f["id"]): f for f in fotos[:30]}
+            for fid in dort:
+                if fid not in soll:
+                    try:
+                        _website_post(gurl, {"token": z["token"], "aktion": "loeschen", "id": fid})
+                        weg += 1
+                    except Exception as ex:
+                        fehler = f"Foto auf der Website nicht entfernt: {ex}"[:200]
+            for pos, (fid, f) in enumerate(soll.items()):
+                stand = _galerie_stand(f)
+                if dort.get(fid) == stand:
+                    continue
+                p = pfade.get(f["id"])
+                if not p or not p.exists():
+                    continue
+                try:
+                    _multipart_post(gurl, {"token": z["token"], "aktion": "hochladen", "id": fid, "stand": stand,
+                                           "titel": f["website_titel"] or "", "material": f["website_material"] or "", "pos": str(pos)},
+                                    {"bild": (f"{fid}.jpg", _webbild(p), "image/jpeg")}, timeout=120)
+                    hoch += 1
+                except Exception as ex:
+                    fehler = f"Foto „{f['website_titel']}“ nicht hochgeladen: {ex}"[:200]
+        text = fehler or (f"Galerie: {len(fotos[:30])} Foto(s) auf der Website" + (f" ({hoch} neu, {weg} entfernt)" if hoch or weg else "") + ".")
+        WEBSITE_STATUS.update(galerie=text, galerie_ok=not fehler, galerie_zeit=dt.datetime.now().isoformat(timespec="seconds"))
+        if fehler:
+            log(f"Website-Galerie: {fehler}")
+        return {"ok": not fehler, "meldung": text, "hoch": hoch, "weg": weg}
+    finally:
+        _GALERIE_SPERRE.release()
+
+
+def _galerie_bald():
+    """Nach einer Freigabe gleich im Hintergrund abgleichen (nicht erst in 5 Minuten)."""
+    def lauf():
+        time.sleep(2)
+        try:
+            galerie_abgleichen()
+        except Exception as ex:
+            log(f"Website-Galerie: {ex}")
+    threading.Thread(target=lauf, daemon=True, name="galerie").start()
+
+
+def _website_anfragen():
+    """Alle 5 Minuten Anfragen abholen; einmal am Tag alte Anfragen ohne Auftrag löschen (Datenschutz)."""
+    time.sleep(60)
+    zuletzt_aufgeraeumt = None
+    while True:
+        try:
+            if _website_zugang().get("token"):
+                anfragen_abholen()
+                galerie_abgleichen()
+            if zuletzt_aufgeraeumt != dt.date.today():
+                db = neue_db()
+                try:
+                    n = db.anfragen_aufraeumen(180)
+                    if n:
+                        log(f"{n} alte Anfrage(n) ohne Auftrag gelöscht (Datenschutz, 6 Monate).")
+                finally:
+                    db.con.close()
+                zuletzt_aufgeraeumt = dt.date.today()
+        except Exception as ex:
+            log(f"Website-Anfragen: {ex}")
+        time.sleep(300)
+
+
+# --------------------------------------------------------------------------
+# 3.39: Sicherung einspielen (Knopf in Programm und Web-App; das Skript wiederherstellen.sh gibt es weiterhin)
+# --------------------------------------------------------------------------
+_WH_SPERRE = threading.Lock()
+WH_STATUS = {"laeuft": False, "meldung": ""}
+
+
+def wh_ordner():
+    return kern.daten_ordner() / "Wiederherstellung"
+
+
+def _rclone():
+    import shutil
+    r = shutil.which("rclone")
+    if not r:
+        raise ValueError("rclone ist nicht installiert – OneDrive ist auf diesem Pi nicht eingerichtet.")
+    return r, os.environ.get("RCLONE_ZIEL", "onedrive:3D-Druck-Verwaltung")
+
+
+def onedrive_sicherungen():
+    import subprocess
+    rclone, ziel = _rclone()
+    r = subprocess.run([rclone, "lsf", "-R", "--files-only", "--include", "daten_*.db", f"{ziel}/Sicherungen"],
+                       capture_output=True, text=True, timeout=120)
+    if r.returncode != 0:
+        raise ValueError("OneDrive nicht erreichbar: " + (r.stderr.strip().splitlines() or ["?"])[-1][:200])
+    l = sorted({z.strip() for z in r.stdout.splitlines() if z.strip().endswith(".db")}, key=os.path.basename, reverse=True)
+    return [{"datei": z, "name": os.path.basename(z)} for z in l[:40]]
+
+
+def sicherung_untersuchen(pfad):
+    """Prüft eine Datenbank-Sicherung und liefert eine kurze Zusammenfassung (ValueError, wenn unbrauchbar)."""
+    try:
+        con = sqlite3.connect(f"file:{pfad}?mode=ro", uri=True)
+    except sqlite3.Error:
+        raise ValueError("Die Datei lässt sich nicht öffnen.")
+    try:
+        try:
+            ic = con.execute("PRAGMA integrity_check").fetchone()[0]
+        except sqlite3.DatabaseError:
+            raise ValueError("Das ist keine Datenbank-Sicherung der 3D-Druck-Verwaltung.")
+        if ic != "ok":
+            raise ValueError("Die Sicherung ist beschädigt.")
+        tab = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if not {"rechnungen", "kunden", "einstellungen", "benutzer"} <= tab:
+            raise ValueError("Das ist keine Datenbank-Sicherung der 3D-Druck-Verwaltung.")
+        try:
+            inh = con.execute("SELECT COUNT(*) FROM benutzer WHERE aktiv=1 AND rolle='Inhaber'").fetchone()[0]
+        except sqlite3.Error:
+            inh = 0
+        if not inh:
+            raise ValueError("In der Sicherung gibt es kein aktives Inhaber-Konto – danach könnte sich niemand mehr anmelden.")
+        zahl = lambda t: con.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0] if t in tab else 0
+        stand = ""
+        if "protokoll" in tab:
+            z = con.execute("SELECT MAX(zeit) FROM protokoll").fetchone()[0]
+            try:
+                stand = dt.datetime.fromisoformat(z).strftime("%d.%m.%Y %H:%M") if z else ""
+            except ValueError:
+                stand = str(z)[:16]
+        letzte = con.execute("SELECT nr, datum FROM rechnungen ORDER BY datum DESC, id DESC LIMIT 1").fetchone()
+        return {"stand": stand, "rechnungen": zahl("rechnungen"), "angebote": zahl("angebote"), "kunden": zahl("kunden"),
+                "ausgaben": zahl("ausgaben"), "letzte_rechnung": f"{letzte[0]} vom {kern.datum_de(letzte[1])}" if letzte else ""}
+    finally:
+        con.close()
+
+
+def wh_vorbereiten(quelle, datei=None, daten=None):
+    """Sicherung aus OneDrive holen bzw. hochgeladene Datei ablegen und prüfen – eingespielt wird noch nichts."""
+    import subprocess
+    o = wh_ordner()
+    o.mkdir(parents=True, exist_ok=True)
+    for alt in o.glob("*.db"):                     # Reste älter als 1 Stunde wegräumen
+        if time.time() - alt.stat().st_mtime > 3600:
+            alt.unlink(missing_ok=True)
+    wid = secrets.token_hex(8)
+    ziel_datei = o / f"{wid}.db"
+    if quelle == "onedrive":
+        erlaubt = {x["datei"]: x["name"] for x in onedrive_sicherungen()}
+        if datei not in erlaubt:
+            raise ValueError("Diese Sicherung gibt es in OneDrive nicht (mehr).")
+        rclone, ziel = _rclone()
+        r = subprocess.run([rclone, "copyto", f"{ziel}/Sicherungen/{datei}", str(ziel_datei)], capture_output=True, text=True, timeout=600)
+        if r.returncode != 0 or not ziel_datei.exists():
+            raise ValueError("Die Sicherung ließ sich nicht aus OneDrive laden.")
+        name = erlaubt[datei]
+    else:
+        if not daten or len(daten) > 500_000_000:
+            raise ValueError("Die Datei ist leer oder zu groß.")
+        if not daten.startswith(b"SQLite format 3\x00"):
+            raise ValueError("Das ist keine Datenbank-Sicherung (.db) der 3D-Druck-Verwaltung.")
+        ziel_datei.write_bytes(daten)
+        name = os.path.basename(datei or "hochgeladene Sicherung.db")[:100]
+    try:
+        info = sicherung_untersuchen(ziel_datei)
+    except ValueError:
+        ziel_datei.unlink(missing_ok=True)
+        raise
+    (o / f"{wid}.name").write_text(name, encoding="utf-8")
+    return dict(info, id=wid, name=name)
+
+
+def _wh_dateien_ergaenzen(wer):
+    """Fehlende Belege und Rechnungs-PDFs aus OneDrive holen – vorhandene Dateien bleiben unverändert."""
+    import subprocess
+    WH_STATUS.update(laeuft=True, meldung="Belege und Rechnungs-PDFs werden aus OneDrive ergänzt …")
+    try:
+        rclone, ziel = _rclone()
+        fehler = []
+        for entfernt, lokal, name in ((f"{ziel}/Belege", belege_ordner(), "Belege"), (f"{ziel}/Rechnungen", archiv_ordner(), "Rechnungs-PDFs")):
+            Path(lokal).mkdir(parents=True, exist_ok=True)
+            r = subprocess.run([rclone, "copy", entfernt, str(lokal), "--ignore-existing"], capture_output=True, text=True, timeout=7200)
+            if r.returncode != 0:
+                fehler.append(name)
+        WH_STATUS["meldung"] = ("Belege und Rechnungs-PDFs ergänzt." if not fehler
+                                else "Nicht vollständig ergänzt: " + ", ".join(fehler) + " (OneDrive prüfen)")
+    except Exception as ex:
+        WH_STATUS["meldung"] = f"Ergänzen fehlgeschlagen: {ex}"[:300]
+    finally:
+        WH_STATUS["laeuft"] = False
+        try:
+            db = neue_db()
+            with db.con:
+                schreibe_protokoll(db.con, wer, "Dateien aus OneDrive ergänzt", "", WH_STATUS["meldung"])
+            db.con.close()
+        except Exception:
+            pass
+
+
+def wh_einspielen(wid, wer, dateien=False):
+    if not re.fullmatch(r"[0-9a-f]{16}", wid or ""):
+        raise ValueError("Ungültige Anfrage.")
+    quelle = wh_ordner() / f"{wid}.db"
+    if not quelle.exists():
+        raise ValueError("Die vorbereitete Sicherung ist abgelaufen – bitte noch einmal auswählen.")
+    name = (wh_ordner() / f"{wid}.name").read_text(encoding="utf-8") if (wh_ordner() / f"{wid}.name").exists() else quelle.name
+    if not _WH_SPERRE.acquire(blocking=False):
+        raise ValueError("Es wird gerade schon eine Sicherung eingespielt.")
+    try:
+        sicherung_untersuchen(quelle)
+        ordner = kern.daten_ordner() / "Sicherungen"
+        ordner.mkdir(parents=True, exist_ok=True)
+        vorher = ordner / f"vor_wiederherstellung_{dt.datetime.now():%Y-%m-%d_%H-%M-%S}.db"
+        live = sqlite3.connect(kern.DB_DATEI(), timeout=30)
+        try:
+            bk = sqlite3.connect(vorher)
+            live.backup(bk)                         # 1. jetzigen Stand sichern
+            bk.close()
+            src = sqlite3.connect(f"file:{quelle}?mode=ro", uri=True)
+            src.backup(live)                        # 2. Sicherung einspielen (sicher, auch während der Server läuft)
+            src.close()
+        finally:
+            live.close()
+        db = kern.oeffne_db(init=True)              # 3. ältere Sicherung auf den aktuellen Stand bringen
+        try:
+            with db.con:
+                schreibe_protokoll(db.con, wer, "Sicherung eingespielt", name, f"vorheriger Stand gesichert als {vorher.name}")
+        finally:
+            db.con.close()
+        log(f"Sicherung eingespielt: {name} (von {wer}), vorher: {vorher.name}")
+    finally:
+        _WH_SPERRE.release()
+        quelle.unlink(missing_ok=True)
+        (wh_ordner() / f"{wid}.name").unlink(missing_ok=True)
+    if dateien:
+        threading.Thread(target=_wh_dateien_ergaenzen, args=(wer,), daemon=True, name="wh-dateien").start()
+    return {"vorher": vorher.name, "dateien": bool(dateien)}
 
 
 # --------------------------------------------------------------------------
@@ -625,6 +1530,7 @@ def sicherung_einzelplatz():
         ziel = sqlite3.connect(tmp)
         with ziel:
             quelle.backup(ziel)
+        ziel.execute("PRAGMA journal_mode=DELETE")     # eigenständige Datei ohne -wal/-shm (wichtig für OneDrive)
         pruefung = ziel.execute("PRAGMA integrity_check").fetchone()[0]
         leer = ziel.execute("SELECT (SELECT count(*) FROM kunden)+(SELECT count(*) FROM rechnungen)+(SELECT count(*) FROM angebote)"
                             "+(SELECT count(*) FROM ausgaben)+(SELECT count(*) FROM einstellungen WHERE schluessel='firma' "
@@ -688,6 +1594,39 @@ def _lies(pfad, standard=None):
         return standard
 
 
+def drucker_zustaende():
+    """3.32: Druckerstatus plus Zuordnung zum Auftrag (über den Namen der Druckdatei in „Fotos & Druckdateien“).
+    Nur Belegart und Nummer – keine Kundennamen, die Anzeige ist für jeden sichtbar."""
+    liste = PARK.zustaende() if PARK else []
+    gesucht = {(d.get("datei") or "").strip().lower() for d in liste if d.get("datei")}
+    if not gesucht:
+        return liste
+    treffer = {}
+    db = neue_db()
+    try:
+        for r in db.con.execute("SELECT f.art, f.name, CASE f.art WHEN 'rechnung' THEN (SELECT nr FROM rechnungen WHERE id=f.beleg_id) "
+                                "WHEN 'angebot' THEN (SELECT nr FROM angebote WHERE id=f.beleg_id) END AS nr "
+                                "FROM auftragsdateien f ORDER BY f.id DESC"):
+            stamm = re.sub(r"(\.gcode)?\.3mf$|\.(b?gcode|gco|g|ctb|goo)$", "", r["name"] or "", flags=re.I).strip().lower()
+            if stamm in gesucht and stamm not in treffer and r["nr"]:
+                treffer[stamm] = f"{'Rechnung' if r['art'] == 'rechnung' else 'Angebot'} {r['nr']}"
+    except Exception:
+        pass
+    finally:
+        db.con.close()
+    for d in liste:
+        d["auftrag"] = treffer.get((d.get("datei") or "").strip().lower(), "")
+    return liste
+
+
+def drucker_licht_schalten(args, wer):
+    """3.35: Kammerlicht eines Druckers an/aus (ohne Eintrag im Änderungsprotokoll)."""
+    if not PARK or len(args) < 2 or not isinstance(args[0], int):
+        raise ValueError("Drucker nicht gefunden.")
+    PARK.licht(args[0], bool(args[1]))
+    return True
+
+
 def anzeige_daten():
     """System- und Geschäftszahlen für die Statusanzeige. Bewusst ohne Kundennamen – der Bildschirm ist für jeden sichtbar."""
     import shutil
@@ -734,7 +1673,8 @@ def anzeige_daten():
     d["name"] = socket.gethostname()
     d["ips"] = [i for i in ips if ":" not in i]
     d["ports"] = PORTS
-    d["drucker"] = PARK.zustaende() if PARK else []
+    d["drucker"] = drucker_zustaende()
+    d["naechste"] = warteschlange_naechste() if d["drucker"] else {}
     db = neue_db()
     try:
         e = db.einstellungen()
@@ -756,7 +1696,7 @@ def anzeige_daten():
             "ausgaben_monat": q("SELECT SUM(betrag) FROM ausgaben WHERE substr(datum,1,7)=?", monat),
             "ausgaben_jahr": q("SELECT SUM(betrag) FROM ausgaben WHERE substr(datum,1,4)=?", stat["jahr"]),
             "rechnungen_monat": q("SELECT COUNT(*) FROM rechnungen WHERE status IN ('Versendet','Bezahlt') AND substr(datum,1,7)=?", monat),
-            "ohne_beleg": q("SELECT COUNT(*) FROM ausgaben WHERE (beleg_datei IS NULL OR beleg_datei='') AND substr(datum,1,4)=?", stat["jahr"]),
+            "ohne_beleg": q("SELECT COUNT(*) FROM ausgaben WHERE (beleg_datei IS NULL OR beleg_datei='') AND quelle IS NULL AND substr(datum,1,4)=?", stat["jahr"]),
         }
         # Monatsverlauf der Zahlungseingänge (letzte 6 Monate) für das kleine Diagramm
         verlauf = []
@@ -786,14 +1726,336 @@ def anzeige_daten():
     return d
 
 
+# --------------------------------------------------------------------------
+# 3.48: Detailfenster der Statusanzeige (Kachel antippen)
+# --------------------------------------------------------------------------
+_MESSWERTE = []          # (zeit, temperatur, last, ram %, unterspannung, gedrosselt) – alle 5 Minuten, 24 Stunden im Speicher
+_GROESSEN = {"zeit": 0, "werte": None}
+
+
+def _messen():
+    import subprocess
+    while True:
+        try:
+            t = _lies("/sys/class/thermal/thermal_zone0/temp")
+            temp = round(int(t) / 1000, 1) if t and t.isdigit() else None
+            try:
+                last = round(os.getloadavg()[0], 2)
+            except (OSError, AttributeError):
+                last = None
+            try:
+                mem = dict(l.split(":", 1) for l in _lies("/proc/meminfo", "").splitlines() if ":" in l)
+                g, f = int(mem["MemTotal"].split()[0]), int(mem["MemAvailable"].split()[0])
+                ram = round(100 * (g - f) / g)
+            except (KeyError, ValueError, ZeroDivisionError):
+                ram = None
+            unter = gedr = None
+            try:
+                r = subprocess.run(["vcgencmd", "get_throttled"], capture_output=True, text=True, timeout=3).stdout
+                w = int(r.strip().split("=")[1], 16)
+                unter, gedr = bool(w & 0x1), bool(w & 0x4)
+            except (OSError, ValueError, IndexError, subprocess.SubprocessError):
+                pass
+            _MESSWERTE.append((time.time(), temp, last, ram, unter, gedr))
+            del _MESSWERTE[:-288]
+        except Exception:
+            pass
+        time.sleep(300)
+
+
+def _ordnergroesse(p):
+    gesamt = 0
+    try:
+        for wurzel, _, dateien in os.walk(p):
+            for f in dateien:
+                try:
+                    gesamt += os.path.getsize(os.path.join(wurzel, f))
+                except OSError:
+                    pass
+    except OSError:
+        pass
+    return gesamt
+
+
+def _mb(b):
+    return f"{b / 1e9:.1f} GB".replace(".", ",") if b >= 1e9 else f"{b / 1e6:.1f} MB".replace(".", ",") if b >= 1e5 else f"{round(b / 1e3)} KB"
+
+
+def _verlauf(index, einheit):
+    """Messwerte der letzten 24 Stunden als Stundenmittel für das Diagramm."""
+    stunden = {}
+    for m in _MESSWERTE:
+        if m[index] is None:
+            continue
+        h = dt.datetime.fromtimestamp(m[0]).strftime("%H")
+        stunden.setdefault(h, []).append(float(m[index]))
+    reihe, gesehen = [], set()
+    for m in _MESSWERTE:
+        h = dt.datetime.fromtimestamp(m[0]).strftime("%H")
+        if h in stunden and h not in gesehen:
+            gesehen.add(h)
+            reihe.append([h + " Uhr", round(sum(stunden[h]) / len(stunden[h]), 1)])
+    return {"t": "verlauf", "punkte": reihe, "einheit": einheit}
+
+
+def _de_datum(iso):
+    try:
+        return dt.date.fromisoformat(str(iso)[:10]).strftime("%d.%m.%Y")
+    except ValueError:
+        return str(iso or "")
+
+
+class UnbekannteKachel(Exception):
+    pass
+
+
+def anzeige_detail(k, geschaeft=True, aktivitaet=True):
+    """Inhalt des Detailfensters einer Kachel – {titel, abschnitte:[…], knopf?}."""
+    eu = kern.euro
+    A = []
+    if k in ("server", "adr"):
+        d = anzeige_daten()
+        ip = (d["ips"] or [""])[0]
+        A.append({"t": "werte", "zeilen": [
+            ["Version", VERSION], ["Server läuft seit", dt.datetime.fromtimestamp(START).strftime("%d.%m.%Y %H:%M")],
+            ["Pi läuft seit", (dt.datetime.now() - dt.timedelta(seconds=d["laufzeit_system_s"] or 0)).strftime("%d.%m.%Y %H:%M")
+             if d["laufzeit_system_s"] else "–"],
+            ["Name im Netz", d["name"] + ".local"], ["IP-Adressen", ", ".join(d["ips"]) or "–"],
+            ["Web-App (iPad)", f"https://{ip or d['name'] + '.local'}:{PORTS['https']}" if PORTS.get("https") else f"http://{ip or d['name'] + '.local'}:{PORTS['http']}"],
+            ["Statusanzeige", f"…/anzeige"],
+            ["Drucker eingerichtet", str(len(d["drucker"]))], ["Python", sys.version.split()[0]]]})
+        A.append({"t": "text", "text": "Auf dem iPad die Web-App-Adresse in Safari öffnen und „Zum Home-Bildschirm“ wählen. "
+                                       "Das PC-Programm findet den Pi über die IP-Adresse oder den Namen."})
+        return {"titel": "Server und Adressen", "abschnitte": A}
+    if k == "sicherung":
+        st = systemstatus()
+        s, p = st.get("sicherung"), st.get("pruefung")
+        if not s:
+            A.append({"t": "text", "klasse": "warn", "text": "Es wurde noch keine Sicherung nach OneDrive erstellt."})
+        else:
+            A.append({"t": "werte", "zeilen": [["Letzte Sicherung", s.get("zeit") or "–", "" if s.get("ok") else "bad"],
+                                               ["Ergebnis", "erfolgreich" if s.get("ok") else (s.get("meldung") or "fehlgeschlagen"),
+                                                "ok" if s.get("ok") else "bad"],
+                                               *([["Alter", f"{s['alter_stunden']:.0f} Std.", "warn" if s["alter_stunden"] > 36 else ""]]
+                                                 if s.get("alter_stunden") is not None else [])]})
+        if p:
+            A.append({"t": "titel", "text": "Prüfung der Sicherung"})
+            A.append({"t": "werte", "zeilen": [["Geprüft am", p.get("zeit") or "–"],
+                                               ["Ergebnis", p.get("meldung") or "–", "" if p.get("laeuft") else ("ok" if p.get("ok") else "bad")]]})
+            if p.get("punkte"):
+                A.append({"t": "punkte", "zeilen": p["punkte"]})
+        ordner = kern.daten_ordner() / "Sicherungen"
+        lokal = sorted((f for f in ordner.glob("*.db") if f.is_file()), key=lambda f: f.stat().st_mtime, reverse=True) if ordner.exists() else []
+        if lokal:
+            A.append({"t": "titel", "text": "Sicherungen auf dem Pi"})
+            A.append({"t": "tabelle", "kopf": ["Datei", "Stand", "Größe"], "rechts": [2],
+                      "zeilen": [[f.name, dt.datetime.fromtimestamp(f.stat().st_mtime).strftime("%d.%m.%Y %H:%M"), _mb(f.stat().st_size)]
+                                 for f in lokal[:8]]})
+        return {"titel": "OneDrive-Sicherung", "abschnitte": A,
+                "knopf": {"text": "Sicherung jetzt prüfen", "aktion": "pruefen"} if not (p or {}).get("laeuft") else None}
+    if k in ("temp", "strom"):
+        d = anzeige_daten()
+        if k == "temp":
+            A.append({"t": "werte", "zeilen": [["Jetzt", f"{d['temperatur']} °C".replace(".", ",") if d["temperatur"] is not None else "–",
+                                                "bad" if (d["temperatur"] or 0) >= 80 else "warn" if (d["temperatur"] or 0) >= 70 else "ok"],
+                                               ["Last (1 Min.)", str(d["last"]).replace(".", ",") if d["last"] is not None else "–"],
+                                               ["Heruntergeregelt", "ja – zu heiß oder zu wenig Strom" if d["gedrosselt"] else "nein" if d["gedrosselt"] is not None else "–",
+                                                "warn" if d["gedrosselt"] else ""]]})
+            A.append({"t": "titel", "text": "Verlauf (Stundenmittel)"})
+            A.append(_verlauf(1, "°C"))
+            A.append({"t": "text", "text": "Bis 70 °C ist alles normal, ab 80 °C regelt der Pi herunter."})
+            return {"titel": "Temperatur", "abschnitte": A}
+        A.append({"t": "werte", "zeilen": [["Jetzt", "Unterspannung!" if d["unterspannung"] else "in Ordnung" if d["unterspannung"] is not None else "nicht messbar",
+                                            "bad" if d["unterspannung"] else "ok" if d["unterspannung"] is not None else ""],
+                                           ["Seit dem Start", "es gab kurz Unterspannung" if d["unterspannung_seit_start"] else "keine Unterspannung"
+                                            if d["unterspannung_seit_start"] is not None else "–", "warn" if d["unterspannung_seit_start"] else ""],
+                                           ["Heruntergeregelt", "ja" if d["gedrosselt"] else "nein" if d["gedrosselt"] is not None else "–"]]})
+        ereignisse = [m for m in _MESSWERTE if m[4] or m[5]]
+        A.append({"t": "titel", "text": "Letzte 24 Stunden"})
+        A.append({"t": "punkte", "zeilen": [f"{dt.datetime.fromtimestamp(m[0]):%d.%m. %H:%M} – " + ("Unterspannung" if m[4] else "heruntergeregelt")
+                                            for m in ereignisse[-10:]] or ["Keine Unterspannung gemessen (Messung alle 5 Minuten seit Serverstart)."]})
+        A.append({"t": "text", "text": "Bei Unterspannung das offizielle Netzteil (5,1 V / 3 A) verwenden – ein schwaches Netzteil kann den Stick beschädigen."})
+        return {"titel": "Stromversorgung", "abschnitte": A}
+    if k == "speicher":
+        import shutil
+        if time.time() - _GROESSEN["zeit"] > 120 or not _GROESSEN["werte"]:
+            dbo = kern.daten_ordner()
+            teile = []
+            dbd = sum(f.stat().st_size for f in dbo.glob("daten.db*") if f.is_file())
+            teile.append(["Datenbank", dbd])
+            for name, pfad in (("Fotos & Druckdateien", dbo / "Auftragsdateien"), ("Rechnungs-PDFs (Archiv)", archiv_ordner()),
+                               ("Belege (Ausgaben)", belege_ordner()), ("Sicherungen auf dem Pi", dbo / "Sicherungen"),
+                               ("Paketscheine", kern.versand_ordner())):
+                try:
+                    teile.append([name, _ordnergroesse(pfad) if Path(pfad).exists() else 0])
+                except Exception:
+                    teile.append([name, 0])
+            _GROESSEN.update(zeit=time.time(), werte=teile)
+        du = shutil.disk_usage(kern.daten_ordner())
+        teile = _GROESSEN["werte"]
+        A.append({"t": "werte", "zeilen": [["Frei", _mb(du.free), "bad" if du.free < 1e9 else "warn" if du.free < 5e9 else "ok"],
+                                           ["Belegt", _mb(du.used)], ["Gesamt", _mb(du.total)]]})
+        A.append({"t": "titel", "text": "Davon Daten der 3D-Druck-Verwaltung"})
+        mx = max([t[1] for t in teile] + [1])
+        A.append({"t": "balken", "zeilen": [[n, round(100 * b / mx), _mb(b)] for n, b in sorted(teile, key=lambda t: -t[1])]})
+        A.append({"t": "text", "text": "Der Rest ist das Betriebssystem. Fotos werden seit 3.46 automatisch verkleinert."})
+        return {"titel": "Speicher", "abschnitte": A}
+    if k == "ram":
+        try:
+            mem = {a: int(b.split()[0]) for a, b in (l.split(":", 1) for l in _lies("/proc/meminfo", "").splitlines() if ":" in l)}
+        except ValueError:
+            mem = {}
+        rss = 0
+        try:
+            rss = int(next(l for l in _lies("/proc/self/status", "").splitlines() if l.startswith("VmRSS")).split()[1])
+        except (StopIteration, ValueError, IndexError):
+            pass
+        z = []
+        if mem.get("MemTotal"):
+            z += [["Gesamt", _mb(mem["MemTotal"] * 1024)], ["Verfügbar", _mb(mem.get("MemAvailable", 0) * 1024)],
+                  ["Davon Server", _mb(rss * 1024)]]
+            if mem.get("SwapTotal"):
+                z.append(["Auslagerung", f"{_mb((mem['SwapTotal'] - mem.get('SwapFree', 0)) * 1024)} von {_mb(mem['SwapTotal'] * 1024)}"])
+        A.append({"t": "werte", "zeilen": z or [["Arbeitsspeicher", "nicht messbar"]]})
+        A.append({"t": "titel", "text": "Belegung (Stundenmittel)"})
+        A.append(_verlauf(3, "%"))
+        return {"titel": "Arbeitsspeicher", "abschnitte": A}
+    if k == "akt":
+        if not aktivitaet:
+            raise PermissionError
+        db = neue_db()
+        try:
+            z = [[_zeit_kurz(r["zeit"]), r["benutzer"] or "", r["aktion"]]
+                 for r in db.con.execute("SELECT zeit, benutzer, aktion FROM protokoll ORDER BY id DESC LIMIT 40")]
+        finally:
+            db.con.close()
+        A.append({"t": "tabelle", "kopf": ["Zeit", "Wer", "Was"], "zeilen": z, "warn_wenn": "fehlgeschlagen"})
+        return {"titel": "Letzte Aktivität", "abschnitte": A}
+    # ---- Geschäft (nur Inhaber / am Pi) ----
+    if not geschaeft:
+        raise PermissionError
+    db = neue_db()
+    try:
+        heute = dt.date.today()
+        if k in ("offen", "ueber"):
+            sql = "SELECT * FROM v_rechnung WHERE status='Versendet'" + (" AND faellig < date('now','localtime')" if k == "ueber" else "") + " ORDER BY faellig"
+            rows = db.con.execute(sql).fetchall()
+            z = []
+            for r in rows:
+                tage = (heute - dt.date.fromisoformat(r["faellig"])).days if r["faellig"] else 0
+                z.append([r["nr"], r["kunde"], eu(r["offen_betrag"]), _de_datum(r["faellig"]),
+                          (f"{tage} Tg. über" if tage > 0 else f"in {-tage} Tg.") + (f" · {r['mahnstufe']}. Mahnung" if r["mahnstufe"] else "")])
+            A.append({"t": "werte", "zeilen": [["Summe", eu(sum(r["offen_betrag"] for r in rows)), "bad" if k == "ueber" and rows else ""],
+                                               ["Anzahl", str(len(rows))]]})
+            A.append({"t": "tabelle", "kopf": ["Nr.", "Kunde", "Offen", "Fällig", ""], "rechts": [2], "zeilen": z,
+                      "leer": "Keine." if k == "offen" else "Nichts überfällig."})
+            return {"titel": "Überfällige Rechnungen" if k == "ueber" else "Offene Rechnungen", "abschnitte": A}
+        if k == "monat":
+            monat = heute.strftime("%Y-%m")
+            z = [[_de_datum(r["datum"]), r["nr"] or "", r["kunde"] or "", eu(r["betrag"])]
+                 for r in db.con.execute("SELECT z.datum, z.betrag, r.nr, k.name AS kunde FROM zahlungen z LEFT JOIN rechnungen r ON r.id=z.rechnung_id "
+                                         "LEFT JOIN kunden k ON k.id=r.kunde_id WHERE substr(z.datum,1,7)=? ORDER BY z.datum DESC", (monat,))]
+            aus = [[r["kategorie"], eu(r["s"])] for r in db.con.execute("SELECT kategorie, SUM(betrag) AS s FROM ausgaben WHERE substr(datum,1,7)=? "
+                                                                       "GROUP BY kategorie ORDER BY s DESC", (monat,))]
+            A.append({"t": "titel", "text": f"Zahlungseingänge {kern.MONATE[heute.month - 1]}"})
+            A.append({"t": "tabelle", "kopf": ["Datum", "Rechnung", "Kunde", "Betrag"], "rechts": [3], "zeilen": z, "leer": "Noch keine Zahlungen."})
+            A.append({"t": "titel", "text": "Ausgaben nach Kategorie"})
+            A.append({"t": "werte", "zeilen": aus or [["–", "keine Ausgaben"]]})
+            return {"titel": f"Eingang {kern.MONATE[heute.month - 1]}", "abschnitte": A}
+        if k == "jahr":
+            j = str(heute.year)
+            ku = db.ku_pruefung()
+            punkte = []
+            for m in range(1, 13):
+                v = db.con.execute("SELECT COALESCE(SUM(betrag),0) FROM zahlungen WHERE substr(datum,1,7)=?", (f"{j}-{m:02d}",)).fetchone()[0]
+                punkte.append([kern.MONATE[m - 1][:3], round(v, 2)])
+            ein = db.con.execute("SELECT COALESCE(SUM(betrag),0) FROM zahlungen WHERE substr(datum,1,4)=?", (j,)).fetchone()[0]
+            aus = db.con.execute("SELECT COALESCE(SUM(betrag),0) FROM ausgaben WHERE substr(datum,1,4)=?", (j,)).fetchone()[0]
+            A.append({"t": "werte", "zeilen": [["Zahlungseingänge", eu(ein)], ["Ausgaben", eu(aus)], ["Saldo", eu(ein - aus), "ok" if ein >= aus else "bad"]]})
+            A.append({"t": "titel", "text": f"Eingänge je Monat {j}"})
+            A.append({"t": "saeulen", "punkte": punkte})
+            if ku.get("aktiv"):
+                gr = ku["grenze_vorjahr"]
+                A.append({"t": "titel", "text": "Kleinunternehmer-Grenze"})
+                A.append({"t": "balken", "zeilen": [[f"Umsatz {j} (Rechnungen)", min(100, round(100 * ku["umsatz"] / gr)) if gr else 0,
+                                                     f"{eu(ku['umsatz'])} von {eu(gr)}"]]})
+                A.append({"t": "text", "text": f"Noch {eu(max(0, gr - ku['umsatz']))} bis {eu(gr)}. Grenze im laufenden Jahr: {eu(ku['grenze_laufend'])}.",
+                          "klasse": "warn" if ku["warnungen"] else ""})
+            return {"titel": f"Eingang {j}", "abschnitte": A}
+        if k == "ang":
+            rows = db.con.execute("SELECT * FROM v_angebot WHERE status='Versendet' AND gueltig_bis >= date('now','localtime') ORDER BY gueltig_bis").fetchall()
+            A.append({"t": "tabelle", "kopf": ["Nr.", "Kunde", "Summe", "Gültig bis"], "rechts": [2],
+                      "zeilen": [[r["nr"], r["kunde"], eu(r["netto"] + r["ust"]), _de_datum(r["gueltig_bis"])] for r in rows],
+                      "leer": "Keine offenen Angebote."})
+            ent = db.con.execute("SELECT COUNT(*) FROM angebote WHERE status='Entwurf'").fetchone()[0]
+            if ent:
+                A.append({"t": "text", "text": f"Dazu {ent} Angebots-Entwurf/Entwürfe, noch nicht verschickt."})
+            return {"titel": "Offene Angebote", "abschnitte": A}
+        if k == "todo":
+            anf = db.anfragen("Neu")
+            if anf:
+                A.append({"t": "titel", "text": "Neue Anfragen von der Website"})
+                A.append({"t": "tabelle", "kopf": ["Eingang", "Name", "Wunsch"],
+                          "zeilen": [[_de_datum(a["eingang"]), a["name"] or "", (a["wunsch"] or "")[:60]] for a in anf[:10]]})
+            ent = db.con.execute("SELECT * FROM v_rechnung WHERE status='Entwurf' ORDER BY datum").fetchall()
+            A.append({"t": "titel", "text": "Rechnungs-Entwürfe (noch nicht verschickt)"})
+            A.append({"t": "tabelle", "kopf": ["Nr.", "Kunde", "Betrag", "vom"], "rechts": [2],
+                      "zeilen": [[r["nr"], r["kunde"], eu(r["netto"] + r["ust"]), _de_datum(r["datum"])] for r in ent], "leer": "Keine."})
+            ob = db.con.execute("SELECT datum, lieferant, betrag FROM ausgaben WHERE (beleg_datei IS NULL OR beleg_datei='') AND quelle IS NULL "
+                                "AND substr(datum,1,4)=? ORDER BY datum DESC", (str(heute.year),)).fetchall()
+            A.append({"t": "titel", "text": "Ausgaben ohne Beleg"})
+            A.append({"t": "tabelle", "kopf": ["Datum", "Lieferant", "Betrag"], "rechts": [2],
+                      "zeilen": [[_de_datum(r["datum"]), r["lieferant"], eu(r["betrag"])] for r in ob[:15]], "leer": "Alle Belege da."})
+            return {"titel": "Zu erledigen", "abschnitte": A}
+        if k == "mat":
+            el = db.einkaufsliste()["liste"]
+            A.append({"t": "tabelle", "kopf": ["Material", "Rest", "Mindest", "Bestellt"], "rechts": [1, 2],
+                      "zeilen": [[" ".join(v for v in (x["bezeichnung"], x["farbe"], x["typ"]) if v), f"{kern.zahl_de(x['rest'], 0)} g",
+                                  f"{kern.zahl_de(x['mindestbestand'], 0)} g",
+                                  f"{_de_datum(x['bestellt_am'])} ({kern.zahl_de(x['bestellt_spulen'] or 0, 0)} Sp.)" if x["bestellt_am"]
+                                  else f"nein – Vorschlag {x['vorschlag']} Sp."] for x in el],
+                      "leer": "Alle Materialien ausreichend vorrätig."})
+            return {"titel": "Material unter Mindestbestand", "abschnitte": A}
+    finally:
+        db.con.close()
+    raise UnbekannteKachel(k)
+
+
+def _zeit_kurz(iso):
+    try:
+        return dt.datetime.fromisoformat(iso).strftime("%d.%m. %H:%M")
+    except (TypeError, ValueError):
+        return str(iso or "")[:16]
+
+
+def warteschlange_naechste():
+    """3.48: je Drucker der nächste Auftrag aus der Warteschlange (nur Nummer und Inhalt, kein Kundenname)."""
+    try:
+        db = neue_db()
+        try:
+            w = db.warteschlange(drucker_zustaende())
+        finally:
+            db.con.close()
+    except Exception:
+        return {}
+    aus = {}
+    for d in w["drucker"]:
+        n = next((k for k in d["karten"] if not k.get("laeuft")), None)
+        if n:
+            aus[d["name"]] = {"label": f"{'Rechnung' if n['art'] == 'rechnung' else 'Angebot'} {n['nr']}", "inhalt": n.get("inhalt") or "",
+                              "stunden": n.get("stunden") or 0, "anzahl": sum(1 for k in d["karten"] if not k.get("laeuft"))}
+    return aus
+
+
 def anzeige_fuer(ich):
     """Statusanzeige für iPad/PC: wie am Pi, aber Geschäftszahlen, Aktivitäten und Anmeldeversuche nur für den Inhaber."""
     d = anzeige_daten()
-    inhaber = ich["rolle"] == "Inhaber"
+    inhaber = hat(ich, "uebersicht")
     if not inhaber:
         for k in ("geschaeft", "material_knapp", "material_anzahl", "aktivitaet", "fehlversuche_24h"):
             d.pop(k, None)
-    d["ansicht"] = {"am_pi": False, "geschaeft": inhaber, "benutzer": ich["anzeigename"], "rolle": ich["rolle"]}
+    d["ansicht"] = {"am_pi": False, "geschaeft": inhaber, "benutzer": ich["anzeigename"], "rolle": ich["rolle"],
+                    "licht": hat(ich, "material") or hat(ich, "einstellungen")}
     return d
 
 
@@ -802,7 +2064,8 @@ def log(text):
 
 
 def benutzer_info(b):
-    return {"id": b["id"], "name": b["name"], "anzeigename": b["anzeigename"] or b["name"], "rolle": b["rolle"]}
+    return {"id": b["id"], "name": b["name"], "anzeigename": b["anzeigename"] or b["name"], "rolle": b["rolle"],
+            "rechte": sorted(rechte_von(b))}
 
 
 # --------------------------------------------------------------------------
@@ -810,7 +2073,7 @@ def benutzer_info(b):
 # --------------------------------------------------------------------------
 def benutzer_liste(db, ich):
     return [dict(id=b["id"], name=b["name"], anzeigename=b["anzeigename"], rolle=b["rolle"], aktiv=b["aktiv"], erstellt=b["erstellt"],
-                 telefon=b["telefon"] or "", email=b["email"] or "")
+                 telefon=b["telefon"] or "", email=b["email"] or "", rechte=sorted(rechte_von(b)), individuell=bool(b["rechte"]))
             for b in db.con.execute("SELECT * FROM benutzer ORDER BY aktiv DESC, name COLLATE NOCASE")]
 
 
@@ -828,12 +2091,29 @@ def benutzer_speichern(db, ich, d, bid=None):
     pruefe_name(name)
     if rolle not in ROLLEN:
         raise ValueError("Bitte eine Rolle wählen.")
+    ich_inhaber = ich.get("rolle") == "Inhaber"
+    meine = set(ich.get("rechte") or ())
+    # 3.23: Einzelrechte (None = wie die Rolle; Liste = genau diese Rechte). Inhaber haben immer alle.
+    rechte_neu = d.get("rechte", "unverändert")
+    if rechte_neu not in ("unverändert", None):
+        rechte_neu = sorted({r for r in rechte_neu if r in ALLE_RECHTE})
+    if not ich_inhaber:
+        # Wer Benutzer verwalten darf, aber nicht Inhaber ist: keine Inhaber-Konten, nur Rechte, die er selbst hat
+        if rolle == "Inhaber":
+            raise ValueError("Nur ein Inhaber kann Inhaber-Konten anlegen oder ändern.")
+        wunsch = set(rechte_neu) if isinstance(rechte_neu, list) else set(ROLLEN_RECHTE.get(rolle, set()))
+        if not wunsch <= meine:
+            raise ValueError("Du kannst nur Rechte vergeben, die du selbst hast.")
     con = db.con
     with con:
         if bid:
             alt = con.execute("SELECT * FROM benutzer WHERE id=?", (bid,)).fetchone()
             if not alt:
                 raise ValueError("Unbekannter Benutzer.")
+            if not ich_inhaber and alt["rolle"] == "Inhaber":
+                raise ValueError("Nur ein Inhaber kann Inhaber-Konten ändern.")
+            if not ich_inhaber and alt["id"] == ich.get("id") and rechte_neu != "unverändert":
+                raise ValueError("Die eigenen Rechte kann nur der Inhaber ändern.")
             # Mindestens ein aktiver Inhaber muss bleiben
             if alt["rolle"] == "Inhaber" and alt["aktiv"] and (rolle != "Inhaber" or not aktiv):
                 n = con.execute("SELECT COUNT(*) FROM benutzer WHERE rolle='Inhaber' AND aktiv=1 AND id<>?", (bid,)).fetchone()[0]
@@ -859,6 +2139,19 @@ def benutzer_speichern(db, ich, d, bid=None):
             if alt["aktiv"] != aktiv:
                 aenderungen.append("gesperrt" if not aktiv else "entsperrt")
                 version += 1
+            if rechte_neu != "unverändert" and rolle != "Inhaber":
+                vorher = rechte_von(alt)
+                gespeichert = json.dumps(rechte_neu) if isinstance(rechte_neu, list) else None
+                nachher = set(rechte_neu) if isinstance(rechte_neu, list) else set(ROLLEN_RECHTE.get(rolle, set()))
+                if gespeichert != alt["rechte"]:
+                    con.execute("UPDATE benutzer SET rechte=? WHERE id=?", (gespeichert, bid))
+                    namen = dict((k, t) for k, _, t in RECHTE)
+                    plus, minus = sorted(nachher - vorher), sorted(vorher - nachher)
+                    teile = ([("+ " + ", ".join(namen[r] for r in plus))] if plus else []) + \
+                            ([("− " + ", ".join(namen[r] for r in minus))] if minus else [])
+                    aenderungen.append("Rechte: " + ("; ".join(teile) if teile else ("wie Rolle" if gespeichert is None else "angepasst")))
+            elif rolle == "Inhaber" and alt["rechte"]:
+                con.execute("UPDATE benutzer SET rechte=NULL WHERE id=?", (bid,))
             if passwort:
                 pruefe_passwortregeln(passwort)
                 salz, h = pw_hash(passwort)
@@ -875,10 +2168,11 @@ def benutzer_speichern(db, ich, d, bid=None):
         pruefe_passwortregeln(passwort)
         salz, h = pw_hash(passwort)
         try:
-            cur = con.execute("INSERT INTO benutzer (name, anzeigename, rolle, salz, hash, aktiv, erstellt, telefon, email) "
-                              "VALUES (?,?,?,?,?,?,?,?,?)",
+            cur = con.execute("INSERT INTO benutzer (name, anzeigename, rolle, salz, hash, aktiv, erstellt, telefon, email, rechte) "
+                              "VALUES (?,?,?,?,?,?,?,?,?,?)",
                               (name, anzeigename, rolle, salz, h, aktiv, dt.datetime.now().isoformat(timespec="seconds"),
-                               telefon or None, email or None))
+                               telefon or None, email or None,
+                               json.dumps(rechte_neu) if isinstance(rechte_neu, list) and rolle != "Inhaber" else None))
         except sqlite3.IntegrityError:
             raise ValueError(f"Den Benutzernamen „{name}“ gibt es schon.")
         schreibe_protokoll(con, ich["anzeigename"], "Benutzer angelegt", name, f"Rolle: {rolle}")
@@ -1022,6 +2316,33 @@ class Handler(BaseHTTPRequestHandler):
     def fehler(self, code, text):
         self.senden(code, {"fehler": text})
 
+    def kamera_strom(self, nr, hoechstens=600):
+        """3.49: MJPEG (multipart/x-mixed-replace) – der Browser zeigt es direkt im <img>. Endet nach 10 Minuten
+        oder wenn der Browser die Verbindung schließt; die Seite verbindet sich dann bei Bedarf neu."""
+        try:
+            live = PARK.kamera_live(nr)
+            start = live.nummer - 1 if (live._thread is not None and live.bild) else live.nummer   # laufend: sofort das aktuelle Bild
+            nummer, bild = live.warte(start, timeout=12)
+        except Exception as ex:
+            return self.fehler(503, f"Kamera nicht erreichbar: {ex}"[:200])
+        self.close_connection = True
+        self.send_response(200)
+        self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=rahmen")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        ende = time.time() + hoechstens
+        try:
+            while True:
+                self.wfile.write(b"--rahmen\r\nContent-Type: image/jpeg\r\nContent-Length: " + str(len(bild)).encode() + b"\r\n\r\n" + bild + b"\r\n")
+                self.wfile.flush()
+                if time.time() > ende:
+                    break
+                nummer, bild = live.warte(nummer, timeout=15)
+        except (OSError, ConnectionError, TimeoutError, ValueError):
+            pass
+
     def lese_json(self):
         n = int(self.headers.get("Content-Length") or 0)
         if n > 5_000_000:
@@ -1081,6 +2402,57 @@ class Handler(BaseHTTPRequestHandler):
                 if not ich:
                     return self.fehler(401, "Bitte anmelden.")
                 return self.senden(200, anzeige_fuer(ich))
+            if pfad == "/api/anzeige/licht-zustand":
+                # 3.48: hat das letzte Antippen den Bildschirm nur geweckt? (bildschirm.sh schreibt /tmp/druckanzeige-licht)
+                try:
+                    zustand, zeit = (_lies("/tmp/druckanzeige-licht", "") or "").split()[:2]
+                    return self.senden(200, {"zustand": zustand, "vor_s": round(time.time() - float(zeit), 2)})
+                except (ValueError, TypeError):
+                    return self.senden(200, {"zustand": "", "vor_s": None})
+            if pfad == "/api/anzeige/detail":
+                # 3.48: Detailfenster einer Kachel – am Pi alles, auf iPad/PC Geschäft und Aktivität nur für den Inhaber
+                k = (urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query).get("k") or [""])[0]
+                if self.client_address[0] in ("127.0.0.1", "::1", "::ffff:127.0.0.1"):
+                    erlaubt = True
+                else:
+                    ich = self.angemeldeter_benutzer()
+                    if not ich:
+                        return self.fehler(401, "Bitte anmelden.")
+                    erlaubt = hat(ich, "uebersicht")
+                try:
+                    return self.senden(200, anzeige_detail(k, geschaeft=erlaubt, aktivitaet=erlaubt))
+                except PermissionError:
+                    return self.fehler(403, "Diese Details sieht nur der Inhaber.")
+                except UnbekannteKachel:
+                    return self.fehler(404, "Unbekannte Kachel.")
+                except Exception as ex:
+                    log(f"Anzeige-Detail {k}: {ex!r}")
+                    return self.fehler(500, "Details konnten nicht geladen werden.")
+            if pfad.startswith("/api/drucker/") and pfad.endswith("/live.mjpg"):
+                # 3.49: Livebild als MJPEG-Strom – wie die Anzeige: am Pi ohne, sonst mit Anmeldung
+                if self.client_address[0] not in ("127.0.0.1", "::1", "::ffff:127.0.0.1") and not self.angemeldeter_benutzer():
+                    return self.fehler(401, "Bitte anmelden.")
+                teil = pfad[len("/api/drucker/"):].split("/")
+                if not (PARK and teil[0].isdigit()):
+                    return self.fehler(404, "Drucker nicht gefunden.")
+                return self.kamera_strom(int(teil[0]))
+            if pfad.startswith("/api/drucker/") and (pfad.endswith("/vorschau.png") or pfad.endswith("/kamera.jpg")):
+                # 3.32: Vorschaubild des Drucks / Kamerabild – wie die Anzeige: am Pi ohne, sonst mit Anmeldung
+                if self.client_address[0] not in ("127.0.0.1", "::1", "::ffff:127.0.0.1") and not self.angemeldeter_benutzer():
+                    return self.fehler(401, "Bitte anmelden.")
+                teil = pfad[len("/api/drucker/"):].split("/")
+                if not (PARK and teil[0].isdigit()):
+                    return self.fehler(404, "Drucker nicht gefunden.")
+                try:
+                    if teil[1] == "vorschau.png":
+                        bild = PARK.vorschau(int(teil[0]))
+                        if not bild:
+                            return self.fehler(404, "Noch kein Vorschaubild.")
+                        return self.senden(200, bild, "image/png", {"Cache-Control": "no-store"})
+                    bild = PARK.kamerabild(int(teil[0]))
+                    return self.senden(200, bild, "image/jpeg", {"Cache-Control": "no-store"})
+                except Exception as ex:
+                    return self.fehler(503, f"Kamera nicht erreichbar: {ex}"[:200])
             if pfad == "/api/status":
                 return self.senden(200, {"ok": True, "version": VERSION, "angemeldet": bool(self.angemeldeter_benutzer()),
                                          "windows_version": "" if EINZELPLATZ else windows_paket_version(),
@@ -1094,12 +2466,13 @@ class Handler(BaseHTTPRequestHandler):
                 if pfad.startswith("/api/dokument/"):
                     art_kurz, _, rest = pfad[len("/api/dokument/"):].partition("/")
                     art = {"rechnung": "Rechnung", "angebot": "Angebot", "storno": "Stornorechnung", "mahnung": "Mahnung",
-                           "versand": "Versandetikett"}.get(art_kurz)
+                           "versand": "Versandetikett", "brief": "Brief", "umschlag": "Briefumschlag",
+                           "quittung": "Quittung"}.get(art_kurz)
                     if not art:
                         return self.fehler(404, "Unbekannte Belegart.")
                     return self.beleg_pdf(art, rest)
                 if pfad == "/api/dhl_adressbuch.csv":
-                    if ich["rolle"] != "Inhaber":
+                    if not hat(ich, "kunden_export"):
                         return self.fehler(403, "Das darf nur der Inhaber.")
                     db = neue_db()
                     try:
@@ -1133,10 +2506,22 @@ class Handler(BaseHTTPRequestHandler):
                     return self.senden(200, p.read_bytes(), "image/png")
                 if pfad.startswith("/api/bericht/"):
                     return self.bericht(pfad[len("/api/bericht/"):], ich)
+                if pfad.startswith("/api/euer/"):
+                    return self.euer(pfad[len("/api/euer/"):], ich)
+                if pfad.startswith("/api/steuerberater/"):
+                    return self.steuerberater(pfad[len("/api/steuerberater/"):], ich)
+                if pfad.startswith("/api/fahrtenbuch/"):
+                    return self.fahrtenbuch(pfad[len("/api/fahrtenbuch/"):], ich)
+                if pfad.startswith("/api/auftragsdatei/"):
+                    return self.auftragsdatei_holen(pfad[len("/api/auftragsdatei/"):])
+                if pfad.startswith("/api/anfragedatei/"):          # 3.43
+                    return self.anfragedatei_holen(pfad[len("/api/anfragedatei/"):], ich)
+                if pfad == "/api/website-konfig.php":
+                    return self.website_konfig(ich)
                 if pfad.startswith("/api/beleg/"):
                     return self.beleg_holen(pfad[len("/api/beleg/"):])
                 if pfad == "/api/sicherung":
-                    if ich["rolle"] != "Inhaber":
+                    if not hat(ich, "sicherung"):
                         return self.fehler(403, "Nur der Inhaber darf eine komplette Sicherung herunterladen.")
                     return self.sicherung(ich)
                 return self.fehler(404, "Unbekannte Adresse.")
@@ -1201,12 +2586,12 @@ class Handler(BaseHTTPRequestHandler):
         try:
             with tempfile.TemporaryDirectory() as tmp:
                 if pfad == "/api/verfahrensdoku.pdf":
-                    if ich["rolle"] not in ("Inhaber", "Nur ansehen"):
+                    if not hat(ich, "doku"):
                         return self.fehler(403, "Dafür fehlt dir die Berechtigung.")
                     s = systemstatus().get("sicherung") or {}
                     datei = doku.verfahrensdokumentation_pdf(db, Path(tmp) / "Verfahrensdokumentation.pdf", VERSION, s.get("zeit"))
                 else:
-                    if ich["rolle"] != "Inhaber":
+                    if not hat(ich, "datenschutz"):
                         return self.fehler(403, "Eine Datenauskunft darf nur der Inhaber erstellen.")
                     kid = int(re.sub(r"[^0-9]", "", pfad.rsplit("/", 1)[-1].split(".")[0]) or 0)
                     k = db.kunde(kid)
@@ -1221,6 +2606,8 @@ class Handler(BaseHTTPRequestHandler):
             db.con.close()
 
     def bericht(self, teil, ich):
+        if not hat(ich, "uebersicht"):
+            return self.fehler(403, "Dafür fehlt dir die Berechtigung – bitte den Inhaber fragen.")
         jahr, _, endung = teil.partition(".")
         if not (jahr.isdigit() and len(jahr) == 4):
             return self.fehler(404, "Unbekanntes Jahr.")
@@ -1233,6 +2620,178 @@ class Handler(BaseHTTPRequestHandler):
             with tempfile.TemporaryDirectory() as tmp:
                 daten = kern.erzeuge_bericht_pdf(d, Path(tmp) / "b.pdf").read_bytes()
             self.senden(200, daten, "application/pdf", {"Content-Disposition": f'inline; filename="Umsatzuebersicht_{jahr}.pdf"'})
+        finally:
+            db.con.close()
+
+    def auftragsdatei_hochladen(self, teil, ich):
+        """3.27: Foto oder Druckdatei zu einem Angebot/einer Rechnung ablegen.  POST /api/auftragsdatei/<art>/<id>?name=…"""
+        if not (hat(ich, "rechnungen") or hat(ich, "angebote") or hat(ich, "versand")):
+            return self.fehler(403, "Dafür fehlt dir die Berechtigung.")
+        art, _, bid = teil.partition("/")
+        try:
+            bid = int(bid)
+        except ValueError:
+            return self.fehler(404, "Unbekannter Beleg.")
+        name = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query).get("name", ["Datei"])[0]
+        n = int(self.headers.get("Content-Length") or 0)
+        if n <= 0 or n > 200_000_000:
+            return self.fehler(400, "Die Datei ist leer oder größer als 200 MB.")
+        daten = self.rfile.read(n)
+        typ = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+        with schreib_sperre:
+            db = neue_db()
+            try:
+                db.benutzer = ich["anzeigename"]
+                erg = db.auftragsdatei_speichern(art, bid, name, daten, typ)
+                schreibe_protokoll(db.con, ich["anzeigename"], "Auftragsdatei hinzugefügt",
+                                   f"{'Angebot' if art == 'angebot' else 'Rechnung'} {erg['nr']}", erg["name"])
+                db.con.commit()
+            except ValueError as ex:
+                return self.fehler(400, str(ex))
+            finally:
+                db.con.close()
+        self.senden(200, {"ok": True, **erg})
+
+    def anfragedatei_holen(self, teil, ich):
+        if not (hat(ich, "angebote") or hat(ich, "rechnungen")):
+            return self.fehler(403, "Keine Berechtigung.")
+        try:
+            qid = int(teil.split("/")[0])
+        except ValueError:
+            return self.fehler(404, "Unbekannt.")
+        db = neue_db()
+        try:
+            q, p = db.anfrage_datei_pfad(qid)
+        finally:
+            db.con.close()
+        if not p:
+            return self.fehler(404, "Datei nicht gefunden.")
+        daten = p.read_bytes()
+        name = q["datei_name"] or p.name
+        self.send_response(200)
+        self.send_header("Content-Type", "application/octet-stream")
+        self.send_header("Content-Length", str(len(daten)))
+        self.send_header("Content-Disposition", "attachment; filename*=UTF-8''" + urllib.parse.quote(name))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(daten)
+
+    def website_konfig(self, ich):
+        """3.43: neuen Schlüssel erzeugen und die Zugangsdatei konfig.php für den Webspace ausliefern."""
+        if not hat(ich, "einstellungen"):
+            return self.fehler(403, "Keine Berechtigung.")
+        token = secrets.token_urlsafe(32)
+        _website_zugang_schreiben({"token": token, "erstellt": dt.datetime.now().isoformat(timespec="seconds")})
+        import hashlib
+        db = neue_db()
+        try:
+            e = db.einstellungen()
+            mail = (e.get("absender_email") or e.get("email") or "").strip()
+            firma = re.sub(r"[^\w .,&+()-]", "", (e.get("firma") or "").strip())[:80]
+            with db.con:
+                schreibe_protokoll(db.con, ich["anzeigename"], "Website-Anfragen", "Zugangsdatei", "neuer Schlüssel erzeugt")
+        finally:
+            db.con.close()
+        if not re.fullmatch(r"[^@\s'\\]+@[^@\s'\\]+", mail):
+            return self.fehler(400, "Bitte zuerst unter Einstellungen → Firmendaten eine E-Mail-Adresse eintragen – an sie gehen die Hinweise auf neue Anfragen.")
+        inhalt = ("<?php\n// Zugangsdatei für die Abholung der Anfragen – erzeugt von der 3D-Druck-Verwaltung "
+                  f"am {dt.datetime.now():%d.%m.%Y %H:%M}.\n// Gehört in den Ordner „anfragen“ auf dem Webspace. Enthält nur einen Prüfwert, nicht den Schlüssel.\n"
+                  f"return ['token_hash' => '{hashlib.sha256(token.encode()).hexdigest()}', 'mail' => '{mail}', 'firma' => '{firma}'];\n").encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "application/octet-stream")
+        self.send_header("Content-Length", str(len(inhalt)))
+        self.send_header("Content-Disposition", 'attachment; filename="konfig.php"')
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(inhalt)
+
+    def auftragsdatei_holen(self, teil):
+        try:
+            fid = int(teil.split("/")[0].split("?")[0])
+        except ValueError:
+            return self.fehler(404, "Unbekannte Datei.")
+        db = neue_db()
+        try:
+            f, p = db.auftragsdatei_pfad(fid)
+        finally:
+            db.con.close()
+        if not f or not p or not p.exists():
+            return self.fehler(404, "Die Datei gibt es nicht (mehr).")
+        endung = p.suffix.lower()
+        typ = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".heic": "image/heic", ".webp": "image/webp",
+               ".gif": "image/gif", ".pdf": "application/pdf", ".txt": "text/plain; charset=utf-8"}.get(endung, "application/octet-stream")
+        art = "inline" if typ != "application/octet-stream" else "attachment"
+        name_ascii = re.sub(r"[^A-Za-z0-9._-]", "_", f["name"])
+        self.senden(200, p.read_bytes(), typ,
+                    {"Content-Disposition": f"{art}; filename=\"{name_ascii}\"; filename*=UTF-8''{urllib.parse.quote(f['name'])}"})
+
+    def euer(self, teil, ich):
+        if not hat(ich, "uebersicht"):
+            return self.fehler(403, "Dafür fehlt dir die Berechtigung – bitte den Inhaber fragen.")
+        jahr = teil.partition(".")[0]
+        if not (jahr.isdigit() and len(jahr) == 4):
+            return self.fehler(404, "Unbekanntes Jahr.")
+        db = neue_db()
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                daten = kern.erzeuge_euer_pdf(db.euer_daten(jahr), Path(tmp) / "e.pdf").read_bytes()
+            self.senden(200, daten, "application/pdf", {"Content-Disposition": f'inline; filename="Anlage_EUER_{jahr}.pdf"'})
+        finally:
+            db.con.close()
+
+    def steuerberater(self, teil, ich):
+        """3.38: ZIP für die Steuerberatung – DATEV-Buchungsstapel, einfache Liste, Anlage EÜR, Fahrtenbuch,
+        Rechnungs-PDFs und Belege des Jahres."""
+        import io
+        import zipfile
+        if not hat(ich, "uebersicht"):
+            return self.fehler(403, "Dafür fehlt dir die Berechtigung – bitte den Inhaber fragen.")
+        jahr = teil.partition(".")[0]
+        if not (jahr.isdigit() and len(jahr) == 4):
+            return self.fehler(404, "Unbekanntes Jahr.")
+        db = neue_db()
+        try:
+            d = db.datev_buchungen(jahr)
+            puffer = io.BytesIO()
+            with zipfile.ZipFile(puffer, "w", zipfile.ZIP_DEFLATED) as z, tempfile.TemporaryDirectory() as tmp:
+                z.writestr(f"EXTF_Buchungsstapel_{jahr}.csv", kern.datev_csv(d))
+                z.writestr(f"Einnahmen_Ausgaben_{jahr}.csv", kern.einnahmen_ausgaben_csv(d))
+                try:
+                    z.write(kern.erzeuge_euer_pdf(db.euer_daten(jahr), Path(tmp) / "e.pdf"), f"Anlage_EUER_{jahr}.pdf")
+                except Exception as ex:
+                    log(f"Steuerberater-Paket: EÜR fehlt ({ex})")
+                if db.fahrten(jahr):
+                    z.write(kern.erzeuge_fahrtenbuch_pdf(db.fahrtenbuch_daten(jahr), Path(tmp) / "f.pdf"), f"Fahrtenbuch_{jahr}.pdf")
+                arch = archiv_ordner() / jahr
+                if arch.exists():
+                    for f in sorted(arch.rglob("*")):
+                        if f.is_file() and f.suffix.lower() in (".pdf", ".xml"):
+                            z.write(f, f"Rechnungen/{f.relative_to(arch)}")
+                for a in db.ausgaben(jahr):
+                    if a["beleg_datei"]:
+                        pf = beleg_pfad(a["beleg_datei"])
+                        if pf and pf.exists():
+                            z.write(pf, f"Belege/{a['datum']}_{re.sub(r'[^A-Za-z0-9._-]+', '_', a['lieferant'] or 'Beleg')[:40]}_{a['id']}{pf.suffix}")
+                z.writestr("LIES-MICH.txt", (f"Unterlagen {jahr} – {d['firma']}\r\n\r\n"
+                    "EXTF_Buchungsstapel: DATEV-Import (Buchungsstapel). Kontenrahmen SKR" + d["skr"] + ", Kontenzuordnung ist ein Vorschlag.\r\n"
+                    "Einnahmen_Ausgaben: dieselben Buchungen als einfache Liste (Excel).\r\n"
+                    "Einnahmen = Zahlungseingänge (Zuflussprinzip), Ausgaben = erfasste Ausgaben mit Beleg im Ordner Belege.\r\n"
+                    "Fahrtkosten aus dem Fahrtenbuch sind als Privateinlage gegengebucht.\r\n").encode("utf-8"))
+            self.senden(200, puffer.getvalue(), "application/zip", {"Content-Disposition": f'attachment; filename="Steuerberater_{jahr}.zip"'})
+        finally:
+            db.con.close()
+
+    def fahrtenbuch(self, teil, ich):
+        if not (hat(ich, "ausgaben") or hat(ich, "uebersicht")):
+            return self.fehler(403, "Dafür fehlt dir die Berechtigung – bitte den Inhaber fragen.")
+        jahr = teil.partition(".")[0]
+        if not (jahr.isdigit() and len(jahr) == 4):
+            return self.fehler(404, "Unbekanntes Jahr.")
+        db = neue_db()
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                daten = kern.erzeuge_fahrtenbuch_pdf(db.fahrtenbuch_daten(jahr), Path(tmp) / "f.pdf").read_bytes()
+            self.senden(200, daten, "application/pdf", {"Content-Disposition": f'inline; filename="Fahrtenbuch_{jahr}.pdf"'})
         finally:
             db.con.close()
 
@@ -1263,7 +2822,7 @@ class Handler(BaseHTTPRequestHandler):
         self.senden(200, p.read_bytes(), typ, {"Content-Disposition": f'inline; filename="{p.name}"'})
 
     def beleg_hochladen(self, teil, ich):
-        if ich["rolle"] not in ("Inhaber", "Mitarbeiter"):
+        if not hat(ich, "ausgaben"):
             return self.fehler(403, "Dafür fehlt dir die Berechtigung.")
         try:
             aid = int(teil)
@@ -1308,7 +2867,7 @@ class Handler(BaseHTTPRequestHandler):
     def versand_etikett_hochladen(self, teil, ich):
         """Paketschein (PDF/PNG/JPG), den man bei DHL, Hermes oder DPD gekauft hat, zur Rechnung legen.
         Er wird danach auf die Etikett-Hälfte des A4-Versandblatts gesetzt."""
-        if ich["rolle"] not in ("Inhaber", "Mitarbeiter"):
+        if not hat(ich, "versand"):
             return self.fehler(403, "Dafür fehlt dir die Berechtigung.")
         try:
             rid = int(teil)
@@ -1376,7 +2935,7 @@ class Handler(BaseHTTPRequestHandler):
     def update_hochladen(self, ich):
         """Update-Paket annehmen (nur Inhaber, mit Passwort). Installiert wird es vom getrennten Systemdienst
         druckverwaltung-update (root), der auf die Datei auftrag.json wartet – der Server selbst hat keine Admin-Rechte."""
-        if ich["rolle"] != "Inhaber":
+        if not hat(ich, "sicherung"):
             return self.fehler(403, "Updates darf nur der Inhaber einspielen.")
         if EINZELPLATZ:
             return self.fehler(400, "Ohne Raspberry Pi wird eine neue Version einfach mit Setup.bat aus dem neuen Paket installiert.")
@@ -1421,6 +2980,40 @@ class Handler(BaseHTTPRequestHandler):
             db.con.close()
         return self.senden(200, {"ok": True, "version": info["version"], "vorher": VERSION})
 
+    def wiederherstellen(self, ich):
+        """3.39: Sicherung einspielen. Schritt 1 „vorbereiten“ (OneDrive oder hochgeladene .db prüfen), Schritt 2 „einspielen“ (mit Passwort)."""
+        if not hat(ich, "sicherung"):
+            return self.fehler(403, "Sicherungen darf nur der Inhaber einspielen.")
+        if EINZELPLATZ:
+            return self.fehler(400, "Ohne Raspberry Pi holst du eine Sicherung im Windows-Programm zurück: Einstellungen → „Sicherung zurückholen …“.")
+        q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+        arg = lambda k: q.get(k, [""])[0]
+        n = int(self.headers.get("Content-Length") or 0)
+        if n > 500_000_000:
+            return self.fehler(400, "Die Datei ist zu groß.")
+        daten = self.rfile.read(n) if n > 0 else b""
+        try:
+            if arg("schritt") == "vorbereiten":
+                return self.senden(200, wh_vorbereiten(arg("quelle"), arg("datei"), daten))
+            if arg("schritt") != "einspielen":
+                return self.fehler(400, "Ungültige Anfrage.")
+            try:
+                import base64
+                pw = base64.b64decode(self.headers.get("X-Passwort") or "").decode("utf-8")
+            except Exception:
+                pw = ""
+            db = neue_db()
+            try:
+                b = db.con.execute("SELECT * FROM benutzer WHERE id=?", (ich["id"],)).fetchone()
+            finally:
+                db.con.close()
+            if not pw_pruefen(b, pw):
+                time.sleep(1.5)
+                return self.fehler(400, "Das Passwort stimmt nicht.")
+            return self.senden(200, dict(wh_einspielen(arg("id"), ich["anzeigename"], arg("dateien") == "1"), ok=True))
+        except (ValueError, OSError, sqlite3.Error) as ex:
+            return self.fehler(400, str(ex) or "Das hat nicht geklappt.")
+
     # ---- POST ----
     def do_POST(self):
         try:
@@ -1429,6 +3022,37 @@ class Handler(BaseHTTPRequestHandler):
                 return self.login()
             if pfad == "/api/logout":
                 return self.senden(200, {"ok": True}, kopf={"Set-Cookie": "dv=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict"})
+            if pfad == "/api/anzeige/pruefen":
+                # 3.48: „Sicherung jetzt prüfen“ im Detailfenster – am Pi ohne Anmeldung, sonst Inhaber/Einstellungen
+                if self.client_address[0] not in ("127.0.0.1", "::1", "::ffff:127.0.0.1"):
+                    ich = self.angemeldeter_benutzer()
+                    if not ich:
+                        return self.fehler(401, "Bitte anmelden.")
+                    if not (hat(ich, "uebersicht") or hat(ich, "einstellungen")):
+                        return self.fehler(403, "Dafür fehlt dir die Berechtigung.")
+                p = pruefung_lesen() or {}
+                if p.get("laeuft"):
+                    return self.senden(200, {"ok": True, "meldung": "Die Prüfung läuft bereits."})
+                if time.time() - (p.get("zeitstempel") or 0) < 600:
+                    return self.senden(200, {"ok": True, "meldung": "Gerade erst geprüft – bitte in ein paar Minuten noch einmal."})
+                threading.Thread(target=sicherung_pruefen, daemon=True, name="sicherung-pruefen").start()
+                return self.senden(200, {"ok": True, "meldung": "Prüfung gestartet – dauert einige Minuten."})
+            if pfad == "/api/anzeige/licht":
+                # 3.35: Lichtschalter der Statusanzeige – am Pi-Bildschirm ohne Anmeldung, sonst mit Recht
+                am_pi = self.client_address[0] in ("127.0.0.1", "::1", "::ffff:127.0.0.1")
+                wer = "Anzeige am Pi"
+                if not am_pi:
+                    ich = self.angemeldeter_benutzer()
+                    if not ich:
+                        return self.fehler(401, "Bitte anmelden.")
+                    if not (hat(ich, "material") or hat(ich, "einstellungen")):
+                        return self.fehler(403, "Dafür fehlt dir die Berechtigung.")
+                    wer = ich["anzeigename"]
+                d = self.lese_json()
+                try:
+                    return self.senden(200, {"ok": drucker_licht_schalten([int(d.get("nr", -1)), bool(d.get("an"))], wer)})
+                except (ValueError, OSError) as ex:
+                    return self.fehler(400, str(ex))
             ich = self.angemeldeter_benutzer()
             if not ich:
                 return self.fehler(401, "Bitte anmelden.")
@@ -1436,11 +3060,13 @@ class Handler(BaseHTTPRequestHandler):
                 return self.rpc(ich)
             if pfad.startswith("/api/beleg/"):
                 return self.beleg_hochladen(pfad[len("/api/beleg/"):], ich)
+            if pfad.startswith("/api/auftragsdatei/"):
+                return self.auftragsdatei_hochladen(pfad[len("/api/auftragsdatei/"):], ich)
             if pfad.startswith("/api/versand_etikett/"):
                 return self.versand_etikett_hochladen(pfad[len("/api/versand_etikett/"):], ich)
             if pfad == "/api/3mf_lesen":
-                # Bambu-Studio-Datei lesen (nur zum Ausfüllen einer Rechnungsposition – gespeichert wird nichts)
-                if ich["rolle"] not in ("Inhaber", "Mitarbeiter"):
+                # Slicer-Datei (.3mf / .gcode) lesen (nur zum Ausfüllen einer Rechnungsposition – gespeichert wird nichts)
+                if not (hat(ich, "rechnungen") or hat(ich, "angebote")):
                     return self.fehler(403, "Dafür fehlt dir die Berechtigung.")
                 n = int(self.headers.get("Content-Length") or 0)
                 if n <= 0 or n > 200_000_000:
@@ -1458,6 +3084,8 @@ class Handler(BaseHTTPRequestHandler):
                 for pl in d["platten"]:
                     f = pl["filamente"][0] if pl["filamente"] else {}
                     pl["material_id"] = kern.material_vorschlag(mats, f.get("typ"), f.get("farbe"))
+                    for x in pl["filamente"]:
+                        x["material_id"] = kern.material_vorschlag(mats, x.get("typ"), x.get("farbe"))
                     pl["zeit"] = kern.druckzeit_text(pl["minuten"])
                 return self.senden(200, d)
             if pfad == "/api/server_beenden":
@@ -1469,9 +3097,11 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if pfad == "/api/update_hochladen":
                 return self.update_hochladen(ich)
+            if pfad == "/api/wiederherstellen":
+                return self.wiederherstellen(ich)
             if pfad == "/api/erechnung_lesen":
                 # E-Rechnung eines Lieferanten lesen (nur zum Vorausfüllen – gespeichert wird nichts)
-                if ich["rolle"] not in ("Inhaber", "Mitarbeiter"):
+                if not hat(ich, "ausgaben"):
                     return self.fehler(403, "Dafür fehlt dir die Berechtigung.")
                 n = int(self.headers.get("Content-Length") or 0)
                 if n <= 0 or n > 5_000_000:
@@ -1520,24 +3150,69 @@ class Handler(BaseHTTPRequestHandler):
         methode, args = d.get("methode"), d.get("args") or []
         if not isinstance(methode, str) or not isinstance(args, list):
             return self.fehler(400, "Ungültige Anfrage.")
-        bekannt = LESEND | SCHREIBEND | set(SONDER) | {"ich", "mail_texte", "mail_texte_beleg", "letzte_sicherung", "konstanten",
-                                                       "systemstatus", "stand", "drucker_status"}
+        bekannt = LESEND | SCHREIBEND | set(SONDER) | {"ich", "rechte_liste", "mail_texte", "mail_texte_beleg", "mail_absender", "letzte_sicherung", "konstanten",
+                                                       "systemstatus", "stand", "drucker_status", "drucker_licht", "warteschlange",
+                                                       "ntfy_test", "sicherung_pruefen", "onedrive_sicherungen", "wiederherstellung_status",
+                   "website_status", "website_abrufen"}
         if methode not in bekannt:
             return self.fehler(400, "Unbekannte Funktion.")
-        if not darf(ich["rolle"], methode, args):
-            return self.fehler(403, f"Dafür fehlt dir die Berechtigung (Rolle: {ich['rolle']}).")
+        if not darf(ich, methode, args):
+            return self.fehler(403, "Dafür fehlt dir die Berechtigung – bitte den Inhaber fragen.")
         if methode == "ich":
             return self.senden(200, {"ergebnis": ich})
+        if methode == "rechte_liste":
+            return self.senden(200, {"ergebnis": {"rechte": [dict(key=k, bereich=b, text=t) for k, b, t in RECHTE],
+                                                  "rollen": {r: sorted(v) for r, v in ROLLEN_RECHTE.items()}}})
         if methode == "kategorien":
             return self.senden(200, {"ergebnis": kern.KATEGORIEN})
         if methode == "konstanten":
             return self.senden(200, {"ergebnis": {"zahlungsarten": kern.ZAHLUNGSARTEN, "mahnstufen": kern.MAHNSTUFEN,
                                                   "angebot_status": kern.ANGEBOT_STATUS, "verbrauch_gruende": kern.VERBRAUCH_GRUENDE,
-                                                  "logo_modi": kern.LOGO_MODI, "version": VERSION}})
+                                                  "logo_modi": kern.LOGO_MODI, "fahrt_zwecke": kern.FAHRT_ZWECKE,
+                                                  "version": VERSION}})
         if methode == "systemstatus":
             return self.senden(200, {"ergebnis": systemstatus()})
         if methode == "drucker_status":
-            return self.senden(200, {"ergebnis": PARK.zustaende() if PARK else []})
+            return self.senden(200, {"ergebnis": drucker_zustaende()})
+        if methode == "warteschlange":            # 3.42
+            db = neue_db()
+            try:
+                return self.senden(200, {"ergebnis": db.warteschlange(drucker_zustaende())})
+            finally:
+                db.con.close()
+        if methode == "ntfy_test":
+            ok, text = ntfy_senden("Testnachricht", "Druckbüro: Benachrichtigungen funktionieren.", tags=["white_check_mark"], test=True)
+            return self.senden(200, {"ergebnis": text}) if ok else self.fehler(400, text)
+        if methode == "onedrive_sicherungen":
+            try:
+                return self.senden(200, {"ergebnis": onedrive_sicherungen()})
+            except (ValueError, OSError) as ex:
+                return self.fehler(400, str(ex))
+            except Exception:
+                return self.fehler(400, "OneDrive antwortet nicht.")
+        if methode == "website_status":           # 3.43
+            return self.senden(200, {"ergebnis": website_status()})
+        if methode == "website_abrufen":
+            try:
+                erg = anfragen_abholen(manuell=True)
+                try:
+                    g = galerie_abgleichen(manuell=True)
+                    erg = dict(erg, galerie=g.get("meldung"), meldung=f"{erg.get('meldung', '')} {g.get('meldung', '')}".strip())
+                except Exception as ex:
+                    erg = dict(erg, galerie=str(ex))
+                return self.senden(200, {"ergebnis": erg})
+            except ValueError as ex:
+                return self.fehler(400, str(ex))
+        if methode == "wiederherstellung_status":
+            return self.senden(200, {"ergebnis": dict(WH_STATUS)})
+        if methode == "sicherung_pruefen":
+            threading.Thread(target=sicherung_pruefen, daemon=True, name="sicherung-pruefen").start()
+            return self.senden(200, {"ergebnis": "gestartet"})
+        if methode == "drucker_licht":
+            try:
+                return self.senden(200, {"ergebnis": drucker_licht_schalten(args, ich["anzeigename"])})
+            except (ValueError, OSError) as ex:
+                return self.fehler(400, str(ex) or "Licht konnte nicht geschaltet werden.")
         if methode == "stand":
             # Änderungsstand: jede Änderung landet im Protokoll – so muss ein Programm nur neu laden, wenn sich etwas getan hat
             db = neue_db()
@@ -1554,6 +3229,8 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if methode == "mail_texte":
                 return self.senden(200, {"ergebnis": list(kern.mail_texte(db, int(args[0])))})
+            if methode == "mail_absender":
+                return self.senden(200, {"ergebnis": kern.absender_mail(db.einstellungen(), str(args[0]))})
             if methode == "mail_texte_beleg":
                 return self.senden(200, {"ergebnis": list(belege_pdf.mail_texte_beleg(db, str(args[0]), int(args[1])))})
             if methode in SONDER:
@@ -1562,7 +3239,7 @@ class Handler(BaseHTTPRequestHandler):
             if methode in SCHREIBEND:
                 with schreib_sperre:
                     vorher = vorher_lesen(db, methode, args)
-                    if (methode == "setze_status" and ich["rolle"] != "Inhaber" and len(args) > 1 and args[1] == "Versendet"
+                    if (methode == "setze_status" and not hat(ich, "zahlungen_loeschen") and len(args) > 1 and args[1] == "Versendet"
                             and vorher and vorher.get("status") == "Bezahlt"):
                         return self.fehler(403, "Zahlungen zurücknehmen darf nur der Inhaber.")
                     ergebnis = getattr(db, methode)(*args)
@@ -1674,6 +3351,10 @@ def main():
     geheimnis()
     global PARK
     PARK = drucker.Druckerpark(kern.daten_ordner(), log)
+    threading.Thread(target=_benachrichtigungen, daemon=True, name="benachrichtigungen").start()     # 3.38
+    threading.Thread(target=_sicherung_woechentlich, daemon=True, name="sicherung-pruefen").start()
+    threading.Thread(target=_website_anfragen, daemon=True, name="website-anfragen").start()       # 3.43
+    threading.Thread(target=_messen, daemon=True, name="messwerte").start()                         # 3.48
     PORTS["http"] = a.port
     adresse = "127.0.0.1" if EINZELPLATZ and not a.im_netz else "0.0.0.0"
     srv = ThreadingHTTPServer((adresse, a.port), Handler)

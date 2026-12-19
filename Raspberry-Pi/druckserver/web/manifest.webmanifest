@@ -18,5 +18,8 @@
    "type": "image/png"
   }
  ],
- "orientation": "any"
+ "orientation": "any",
+ "id": "/",
+ "lang": "de",
+ "description": "Druckbüro 3D – Kunden, Angebote, Rechnungen und Drucker"
 }

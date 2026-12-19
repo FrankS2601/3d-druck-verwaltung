@@ -61,7 +61,7 @@ chown "$NUTZER":"$NUTZER" "$DATEN" "$DATEN/daten.db"
 
 if [ "$DATEIEN" = "ja" ]; then
     echo "Hole Rechnungs-PDFs und Belege aus OneDrive (nur fehlende – das kann etwas dauern) …"
-    for paar in "Rechnungen:Rechnungsarchiv" "Belege:Belege"; do
+    for paar in "Rechnungen:Rechnungsarchiv" "Belege:Belege" "Auftragsdateien:Auftragsdateien"; do
         von="${paar%%:*}"; nach="${paar##*:}"
         mkdir -p "$DATEN/$nach"
         chown "$NUTZER":"$NUTZER" "$DATEN/$nach"
@@ -72,7 +72,7 @@ if [ "$DATEIEN" = "ja" ]; then
             echo "  $von: in OneDrive nicht gefunden – übersprungen"
         fi
     done
-    chown -R "$NUTZER":"$NUTZER" "$DATEN/Rechnungsarchiv" "$DATEN/Belege"
+    chown -R "$NUTZER":"$NUTZER" "$DATEN/Rechnungsarchiv" "$DATEN/Belege" "$DATEN/Auftragsdateien" 2>/dev/null || true
 fi
 
 systemctl start druckverwaltung

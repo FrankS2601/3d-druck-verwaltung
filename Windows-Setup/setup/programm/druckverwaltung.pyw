@@ -1,7 +1,11 @@
 # -*- coding: utf-8 -*-
 """3D-Druck-Verwaltung – Kunden, Material, Rechnungen, PDF und Outlook-Versand."""
 import datetime as dt
+import os
 import sys
+import urllib.parse
+import webbrowser
+from pathlib import Path
 import traceback
 import tkinter as tk
 from tkinter import ttk, messagebox, filedialog
@@ -11,7 +15,7 @@ import fernzugriff
 import altdaten
 from kern import euro, zahl, zahl_de, datum_de, datum_iso, stunden
 
-VERSION = "3.16"
+VERSION = "3.54"
 
 # Bildschirm-Skalierung: Windows meldet bei 150 % / 200 % (z. B. Surface) mehr Pixel pro Zoll. Schriften wachsen
 # dann von selbst mit, feste Pixelmaße (Fenstergröße, Spaltenbreiten, Zeilenhöhe, Umbruchbreiten) nicht – deshalb
@@ -21,6 +25,37 @@ FAKTOR = 1.0
 
 def px(n):
     return int(round(n * FAKTOR))
+
+
+def _grab_frei(fenster):
+    """3.45: True, wenn kein Fenster die Eingabe festhält. Ist gerade eine Auswahlliste (Combobox) offen,
+    liefert tkinter für grab_current() einen KeyError 'popdown' – das zählt als „belegt“."""
+    try:
+        return fenster.grab_current() is None
+    except (KeyError, tk.TclError):
+        return False
+
+
+def fenster_einpassen(e):
+    """3.44: Braucht der Inhalt eines Fensters mehr Höhe, als es hat (Knöpfe unten abgeschnitten),
+    wird es einmal beim Öffnen passend vergrößert – höchstens bis zur Bildschirmhöhe."""
+    w = e.widget
+    if not isinstance(w, tk.Toplevel) or getattr(w, "_eingepasst", False):
+        return
+    w._eingepasst = True
+
+    def tun():
+        try:
+            w.update_idletasks()
+            rh, h = w.winfo_reqheight(), w.winfo_height()
+            if rh > h + 4:
+                sh = w.winfo_screenheight()
+                neu = min(rh + px(10), sh - px(90))
+                y = max(0, min(w.winfo_y(), sh - neu - px(60)))
+                w.geometry(f"{w.winfo_width()}x{neu}+{w.winfo_x()}+{y}")
+        except tk.TclError:
+            pass
+    w.after(60, tun)
 
 
 def passende_groesse(fenster, b, h):
@@ -41,6 +76,104 @@ WOCHENTAGE = ["Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag", "Samsta
 # ==========================================================================
 def fehler(parent, ex):
     messagebox.showerror("Hinweis", str(ex), parent=parent)
+
+
+def konto_hinweis(von, meldung):
+    """3.53: Text zum Absender nach dem Öffnen in Outlook."""
+    if not von:
+        return ""
+    if meldung == "KONTO_FEHLT":
+        konten = getattr(kern, "LETZTE_OUTLOOK_KONTEN", "")
+        return (f"\n\nAchtung: Outlook kennt kein Konto „{von}“ – es wird das Standardkonto benutzt."
+                + (f"\nKonten in Outlook: {konten}" if konten else "")
+                + "\nDie Adresse in den Einstellungen muss genau so lauten wie das Konto in Outlook.")
+    return f"\n\nAbsender: {von}"
+
+
+def bestaetigung_senden(parent, db, art, bid, rid=None):
+    """3.19: Zahlungsbestätigung (art="Zahlung", bid=Zahlungs-ID) oder Versandbestätigung (art="Versand", bid=Rechnungs-ID)
+    als E-Mail in Outlook öffnen (Versand: auf Wunsch mit Foto vom fertigen Teil)."""
+    try:
+        an, betreff, text = db.mail_texte_beleg(art, bid)
+    except Exception as ex:
+        return fehler(parent, ex)
+    if not an:
+        return fehler(parent, "Für diesen Kunden ist keine E-Mail-Adresse hinterlegt.\nBitte unter „Kunden“ ergänzen.")
+    try:
+        von = db.mail_absender(art)
+    except Exception:
+        von = ""
+    # 3.47: Versandbestätigung – neuestes Foto vom fertigen Teil anhängen (fragt einmal nach)
+    anhaenge = []
+    if art == "Zahlung" and rid and zahlung_art(db, rid, bid) == "Bar":      # 3.54: Quittung als PDF anhängen
+        try:
+            anhaenge = [str(db.dokument("quittung", bid))]
+            if "Quittung" not in text:
+                text = text.rstrip() + "\n\nDie Quittung über die Barzahlung finden Sie im Anhang."
+        except Exception as ex:
+            fehler(parent, f"Die Quittung konnte nicht erstellt werden – die Mail geht ohne Anhang.\n{ex}")
+    if art == "Versand":
+        try:
+            fotos = [x for x in db.auftragsdateien("rechnung", bid)
+                     if str(x.get("name") or "").lower().rsplit(".", 1)[-1] in ("jpg", "jpeg", "png", "webp")]
+        except Exception:
+            fotos = []
+        if fotos and messagebox.askyesno("Foto anhängen", f"Das Foto „{fotos[0]['name']}“ vom fertigen Teil an die "
+                                                          "Versandbestätigung anhängen?", parent=parent):
+            try:
+                anhaenge = [str(db.auftragsdatei_holen(fotos[0]["id"], fotos[0]["name"]))]
+            except Exception as ex:
+                fehler(parent, f"Das Foto konnte nicht geladen werden – die Mail geht ohne Foto.\n{ex}")
+    parent.config(cursor="watch")
+    parent.update()
+    ok, meldung = kern.sende_mit_outlook(an, betreff, text, anhaenge, von)
+    parent.config(cursor="")
+    was = "Zahlungsbestätigung" if art == "Zahlung" else "Versandbestätigung"
+    if ok:
+        hinweis = konto_hinweis(von, meldung)
+        messagebox.showinfo("Outlook", f"Die {was} ist in Outlook geöffnet.\nBitte prüfen und dort auf „Senden“ klicken." + hinweis,
+                            parent=parent)
+    elif messagebox.askyesno("Outlook nicht erreichbar", f"Outlook konnte nicht geöffnet werden:\n{meldung}\n\n"
+                                                        "Stattdessen dein Standard-Mailprogramm öffnen?", parent=parent):
+        kern.mailto_fallback(an, betreff, text, anhaenge)
+
+
+def zahlung_art(db, rid, zid):
+    """Zahlungsart einer erfassten Zahlung (z. B. „Bar“) – leer, wenn unbekannt."""
+    try:
+        return next((z["art"] for z in db.zahlungen(rid) if z["id"] == zid and z["betrag"] > 0), "")
+    except Exception:
+        return ""
+
+
+def quittung_oeffnen(parent, db, zid):
+    """3.54: Quittung (A4, oben Kunde, unten Durchschrift) holen und im PDF-Programm zum Drucken öffnen."""
+    try:
+        parent.config(cursor="watch")
+        parent.update()
+        pfad = db.dokument("quittung", int(zid))
+    except Exception as ex:
+        return fehler(parent, ex)
+    finally:
+        parent.config(cursor="")
+    kern.oeffne_datei(pfad)
+    return pfad
+
+
+def zahlung_bestaetigen_fragen(parent, db, rid, zid):
+    """Nach dem Erfassen einer Zahlung: bei Barzahlung die Quittung anbieten, dann dem Kunden den Eingang bestätigen."""
+    r = db.rechnung(rid)
+    bar = bool(zid) and zahlung_art(db, rid, zid) == "Bar"
+    if bar and messagebox.askyesno(
+            "Quittung", "Barzahlung gespeichert.\n\nQuittung jetzt drucken?\n(A4: oben für den Kunden, unten deine Durchschrift)",
+            parent=parent):
+        quittung_oeffnen(parent, db, zid)
+    if not zid or not (r.get("email") or "").strip():
+        return
+    if messagebox.askyesno("Zahlung bestätigen", f"{'Barzahlung' if bar else 'Zahlung'} gespeichert.\n\nDem Kunden ({r['email']}) den "
+                                                 f"Zahlungseingang per E-Mail bestätigen?" + ("\n(Die Quittung kommt als PDF in den Anhang.)" if bar else ""),
+                           parent=parent):
+        bestaetigung_senden(parent, db, "Zahlung", zid, rid)
 
 
 def baum(parent, spalten, hoehe=18):
@@ -206,6 +339,12 @@ class MaterialDialog(Dialog):
                   hinweis="insgesamt (für den Bestand)")
         self.feld("mindestbestand", "Mindestbestand", zahl_de(m.get("mindestbestand", 300), 0), 12,
                   hinweis="Gramm – darunter Warnung")
+        self.neu = not mat
+        self.feld("hinweis", "Hinweis auf Belegen", m.get("hinweis") or "", 60)
+        ttk.Label(self.inhalt, text="Steht auf Rechnung und Angebot unter „Hinweise zum Material“, wenn das Material vorkommt. "
+                                    "Neu: leer lassen = Vorschlag nach dem Typ.", foreground="#6B7B83", wraplength=px(460)
+                  ).grid(row=self.zeile, column=1, columnspan=2, sticky="w")
+        self.zeile += 1
         self.knoepfe()
 
     def _aus_ams(self):
@@ -247,6 +386,8 @@ class MaterialDialog(Dialog):
             w[k] = zahl(w[k])
         if w["spulengewicht"] <= 0:
             raise ValueError("Das Spulengewicht muss größer als 0 sein.")
+        if self.neu and not w.get("hinweis"):
+            w["hinweis"] = None          # 3.29: Server schlägt den Hinweis nach dem Typ vor
         return w
 
 
@@ -256,16 +397,30 @@ class PositionsDialog(Dialog):
     def __init__(self, parent, db, pos=None):
         super().__init__(parent, "Position bearbeiten" if pos else "Neue Position")
         self.db = db
+        self.neu = pos is None
+        self.zusatz = []   # 3.18: weitere Filamente eines Mehrfarbdrucks → eigene Positionen
         p = dict(pos) if pos else {}
         self.mats = {f"{m['matnr']} – {m['bezeichnung']} {m['farbe'] or ''}".strip(): m["id"] for m in db.materialien()}
         aktuell = next((n for n, i in self.mats.items() if i == p.get("material_id")), self.KEIN)
         kopf = ttk.Frame(self.inhalt)
         kopf.grid(row=self.zeile, column=0, columnspan=3, sticky="we", pady=(0, 8))
-        ttk.Button(kopf, text="Aus Bambu Studio (.3mf) …", command=self._aus_3mf).pack(side="left")
-        self.info_3mf = ttk.Label(kopf, text="Geslicte Datei (.gcode.3mf) wählen – in Bambu Studio: Platte slicen, dann Datei → Exportieren → geslicte Platte exportieren. Gewicht, Druckzeit und Material werden eingetragen.",
+        ttk.Button(kopf, text="Aus Slicer-Datei (.3mf / .gcode) …", command=self._aus_3mf).pack(side="left")
+        self.info_3mf = ttk.Label(kopf, text="Geslicte Datei wählen: .gcode.3mf aus Bambu Studio/OrcaSlicer (Datei → Exportieren → geslicte Platte) oder .gcode aus PrusaSlicer, Cura & Co. Gewicht, Druckzeit und Material werden eingetragen.",
                                   foreground="#6B7B83", wraplength=px(420), justify="left")
         self.info_3mf.pack(side="left", padx=(10, 0))
         self.zeile += 1
+        try:
+            self.lager = {f"{a['artnr']} – {a['bezeichnung']} · {euro(a['preis'])} · Bestand {zahl_de(a['bestand'], 0)}": a
+                          for a in db.lagerartikel(False)}
+        except Exception:
+            self.lager = {}
+        self.L_KEIN = "– nein, wird gedruckt –"
+        if self.lager:
+            akt_l = next((n for n, a in self.lager.items() if a["id"] == p.get("lager_id")), self.L_KEIN)
+            lcb = self.feld("lager", "Aus dem Lager", akt_l, 48, werte=[self.L_KEIN] + list(self.lager),
+                            hinweis="fertiger Artikel – Filament ist schon verbucht")
+            lcb.configure(state="readonly")
+            lcb.bind("<<ComboboxSelected>>", lambda e: self._lager_gewaehlt())
         self.feld("beschreibung", "Beschreibung *", p.get("beschreibung"), 50)
         cb = self.feld("material", "Material", aktuell, 48, werte=[self.KEIN] + list(self.mats))
         cb.configure(state="readonly")
@@ -297,9 +452,20 @@ class PositionsDialog(Dialog):
         self._neu_rechnen()
         self.knoepfe("Übernehmen")
 
+    def _lager_gewaehlt(self):
+        a = self.lager.get(self.felder["lager"].get())
+        if not a:
+            return
+        self.felder["beschreibung"].set(a["bezeichnung"])
+        self.felder["material"].set(self.KEIN)
+        self.felder["gramm"].set("")
+        self.felder["stunden"].set("")
+        if not self.felder["preis_manuell"].get().strip():
+            self.felder["preis_manuell"].set(zahl_de(a["preis"]))
+
     def _aus_3mf(self):
-        pfad = filedialog.askopenfilename(parent=self, title="Bambu-Studio-Datei wählen",
-                                          filetypes=[("Bambu Studio", "*.3mf"), ("Alle Dateien", "*.*")])
+        pfad = filedialog.askopenfilename(parent=self, title="Geslicte Datei wählen",
+                                          filetypes=[("Slicer-Dateien", "*.3mf *.gcode *.gco *.g"), ("Alle Dateien", "*.*")])
         if not pfad:
             return
         try:
@@ -324,15 +490,40 @@ class PositionsDialog(Dialog):
         self.felder["stunden"].set(kern.druckzeit_text(minuten))
         if menge and zahl(self.felder["menge"].get(), 1) == 1:
             self.felder["menge"].set(str(menge))
+        mats = self.db.materialien()
         f = pl["filamente"][0] if pl["filamente"] else {}
-        mid = kern.material_vorschlag(self.db.materialien(), f.get("typ"), f.get("farbe"))
+        mid = kern.material_vorschlag(mats, f.get("typ"), f.get("farbe"))
         if mid:
             self.felder["material"].set(next(n for n, i in self.mats.items() if i == mid))
         fil = " + ".join(f"{x['typ']} {x['farbname'] or x['farbe']} {zahl_de(x['gramm'], 1)} g" for x in pl["filamente"])
+        self.zusatz = []
+        mehrfarbig = ""
+        if len(pl["filamente"]) > 1 and self.neu and messagebox.askyesno(
+                "Mehrfarbiger Druck",
+                f"Dieser Druck nutzt {len(pl['filamente'])} Filamente:\n{fil}\n\n"
+                "Für jedes Filament eine eigene Position anlegen?\n\n"
+                "Ja = je Filament eine Position mit eigenem Material und Gewicht (Druckzeit steht in der ersten, "
+                "das Lager wird je Filament richtig abgebucht).\nNein = eine Position, Gewicht zusammen.", parent=self):
+            teiler = (pl["gramm"] / g) if g else 1
+            self.felder["gramm"].set(zahl_de(f["gramm"] / teiler, 1))
+            fehlt = []
+            for x in pl["filamente"][1:]:
+                xm = kern.material_vorschlag(mats, x.get("typ"), x.get("farbe"))
+                self.zusatz.append(dict(name=f"{x['typ']} {x['farbname'] or x['farbe']}".strip(), material_id=xm,
+                                        gramm=round(x["gramm"] / teiler, 2)))
+                if not xm:
+                    fehlt.append(self.zusatz[-1]["name"])
+            self.zusatz_erste = f"{f.get('typ', '')} {f.get('farbname') or f.get('farbe') or ''}".strip()
+            mehrfarbig = (f"\nMehrfarbig: {len(pl['filamente'])} Positionen – diese hier mit {self.zusatz_erste} und Druckzeit, "
+                          f"dazu {', '.join(z['name'] for z in self.zusatz)}."
+                          + (f"\nKein passendes Material für {', '.join(fehlt)} – die Position danach bearbeiten." if fehlt else ""))
+            mid = mid and not fehlt
+        elif len(pl["filamente"]) > 1:
+            mehrfarbig = "\nMehrfarbig: Material = meistgenutztes Filament, Gewicht = alle zusammen."
         self.info_3mf.configure(
             text=f"Platte {pl['nr']}: {zahl_de(pl['gramm'], 1)} g · {kern.druckzeit_text(pl['minuten'])} h" + (f" · {fil}" if fil else "")
-            + ("" if mid else "\nKein passendes Material gefunden – bitte auswählen.")
-            + ("\nMehrfarbig: Material = meistgenutztes Filament, Gewicht = alle zusammen." if len(pl["filamente"]) > 1 else ""),
+            + ("" if self.felder["material"].get() != self.KEIN else "\nKein passendes Material gefunden – bitte auswählen.")
+            + mehrfarbig,
             foreground=TEAL if mid else "#9A5B00")
 
     @staticmethod
@@ -362,8 +553,19 @@ class PositionsDialog(Dialog):
         gramm, std = zahl(w["gramm"]), stunden(w["stunden"])
         if mid is None and manuell is None and std == 0:
             raise ValueError("Ohne Material und Druckzeit bitte einen eigenen Stückpreis eingeben.")
-        return dict(beschreibung=w["beschreibung"], material_id=mid, gramm=gramm, stunden=std, menge=menge,
-                    preis_manuell=manuell, lizenz=kern.lizenz_text(w["lizenz"]))
+        lager = self.lager.get(w.get("lager", "")) if self.lager else None
+        if lager:
+            mid, gramm, std = None, 0, 0
+            if manuell is None:
+                manuell = lager["preis"]
+        d = dict(beschreibung=w["beschreibung"], material_id=mid, gramm=gramm, stunden=std, menge=menge,
+                 preis_manuell=manuell, lizenz=kern.lizenz_text(w["lizenz"]), lager_id=lager["id"] if lager else None)
+        if not self.zusatz:
+            return d
+        # Mehrfarbdruck: je Filament eine Position (Druckzeit nur in der ersten)
+        d["beschreibung"] = f"{w['beschreibung']} – {self.zusatz_erste}"[:200]
+        return [d] + [dict(beschreibung=f"{w['beschreibung']} – {z['name']}"[:200], material_id=z["material_id"],
+                           gramm=z["gramm"], stunden=0.0, menge=menge, preis_manuell=None, lizenz=None) for z in self.zusatz]
 
 
 class VerbindungsDialog(Dialog):
@@ -451,6 +653,8 @@ class AusgabeDialog(Dialog):
         self.feld("zahlungsart", "Zahlungsart", a.get("zahlungsart") or "Überweisung", 20, werte=kern.ZAHLUNGSARTEN).configure(state="readonly")
         if not ku:
             self.feld("vorsteuer", "darin enthaltene USt (€)", zahl_de(a.get("vorsteuer", 0)), 14, hinweis="laut Beleg")
+        self.feld("nutzungsdauer", "Nutzungsdauer (Jahre)", a.get("nutzungsdauer") or 3, 6,
+                  hinweis="nur bei „Anschaffung über 800 €“ – für die Abschreibung in der EÜR")
         self.datei = tk.StringVar(value="")
         ttk.Label(self.inhalt, text="Beleg").grid(row=self.zeile, column=0, sticky="w", pady=3)
         zeile = ttk.Frame(self.inhalt)
@@ -506,7 +710,8 @@ class AusgabeDialog(Dialog):
     def pruefe(self):
         w = self.werte()
         d = dict(datum=datum_iso(w["datum"]), betrag=zahl(w["betrag"]), lieferant=w["lieferant"], beschreibung=w["beschreibung"],
-                 kategorie=w["kategorie"], belegnr=w["belegnr"], zahlungsart=w["zahlungsart"], vorsteuer=zahl(w.get("vorsteuer", "0"), 0))
+                 kategorie=w["kategorie"], belegnr=w["belegnr"], zahlungsart=w["zahlungsart"], vorsteuer=zahl(w.get("vorsteuer", "0"), 0),
+                 nutzungsdauer=w.get("nutzungsdauer") or 3)
         aid = self.db.speichere_ausgabe(d, self.a["id"] if self.a else None)
         if self.datei.get():
             try:
@@ -514,6 +719,1045 @@ class AusgabeDialog(Dialog):
             except ValueError as ex:
                 raise ValueError(f"Die Ausgabe ist gespeichert, aber der Beleg nicht: {ex}")
         return aid
+
+
+class DateienDialog(tk.Toplevel):
+    """3.27: Fotos und Druckdateien zu einem Angebot oder einer Rechnung."""
+
+    def __init__(self, parent, db, art, bid):
+        super().__init__(parent)
+        self.db, self.art, self.bid = db, art, bid
+        self.title("Fotos & Druckdateien")
+        self.transient(parent.winfo_toplevel())
+        self.geometry(passende_groesse(self, 640, 360))
+        f = ttk.Frame(self, padding=10)
+        f.pack(fill="both", expand=True)
+        darf = db.kann("rechnungen") or db.kann("angebote") or db.kann("versand")
+        leiste = ttk.Frame(f)
+        leiste.pack(fill="x", pady=(0, 6))
+        if darf:
+            ttk.Button(leiste, text="+ Dateien hinzufügen …", style="Akzent.TButton", command=self._hinzu).pack(side="left", padx=(0, 4))
+        ttk.Button(leiste, text="Öffnen", command=self._oeffnen).pack(side="left", padx=(0, 4))
+        if darf:
+            ttk.Button(leiste, text="Löschen", command=self._loeschen).pack(side="left", padx=(0, 4))
+        if db.kann("einstellungen"):     # 3.50: Foto für die Galerie der Website freigeben
+            ttk.Button(leiste, text="🌐 Website …", command=self._website).pack(side="left", padx=(0, 4))
+        rahmen, self.tv = baum(f, [("name", "Datei", 280, "w"), ("gr", "Größe", 70, "e"), ("dat", "Hochgeladen", 100, "center"),
+                                   ("von", "von", 80, "w"), ("web", "Website", 70, "center")], 10)
+        rahmen.pack(fill="both", expand=True)
+        self.tv.bind("<Double-1>", lambda e: self._oeffnen())
+        ttk.Label(f, text="Fotos vom fertigen Teil, die Druckdatei (.3mf, .stl) oder Skizzen des Kunden – liegen auf dem Pi und "
+                          "werden mit gesichert.", style="Info.TLabel", wraplength=px(600)).pack(anchor="w", pady=(6, 0))
+        self._laden()
+        self.bind("<Escape>", lambda e: self.destroy())
+
+    def _laden(self):
+        self.tv.delete(*self.tv.get_children())
+        self.dateien = {str(x["id"]): x for x in self.db.auftragsdateien(self.art, self.bid)}
+        for x in self.dateien.values():
+            self.tv.insert("", "end", iid=str(x["id"]), values=(x["name"], f"{zahl_de((x['groesse'] or 0) / 1048576, 1)} MB",
+                                                                 datum_de((x["hochgeladen"] or "")[:10]), x["hochgeladen_von"] or "",
+                                                                 "✓" if x.get("website") else ""))
+
+    def _hinzu(self):
+        pfade = filedialog.askopenfilenames(parent=self, title="Fotos oder Druckdateien wählen")
+        for p in pfade:
+            try:
+                self.db.auftragsdatei_hochladen(self.art, self.bid, p)
+            except (OSError, ValueError) as ex:
+                fehler(self, ex)
+        self._laden()
+
+    def _oeffnen(self):
+        sel = self.tv.selection()
+        if not sel:
+            return
+        x = self.dateien[sel[0]]
+        try:
+            kern.oeffne_datei(self.db.auftragsdatei_holen(x["id"], x["name"]))
+        except (OSError, ValueError) as ex:
+            fehler(self, ex)
+
+    def _website(self):
+        sel = self.tv.selection()
+        if not sel:
+            return messagebox.showinfo("Website", "Bitte zuerst ein Foto in der Liste auswählen.", parent=self)
+        x = self.dateien[sel[0]]
+        if str(x["name"]).lower().rsplit(".", 1)[-1] not in ("jpg", "jpeg", "png", "webp"):
+            return messagebox.showinfo("Website", "Auf die Website können nur Fotos (JPG, PNG, WebP).", parent=self)
+        WebsiteFotoDialog(self, self.db, x, self._laden).zeigen()
+
+    def _loeschen(self):
+        sel = self.tv.selection()
+        if not sel or not messagebox.askyesno("Löschen", f"Datei „{self.dateien[sel[0]]['name']}“ vom Pi löschen?", parent=self):
+            return
+        try:
+            self.db.auftragsdatei_loeschen(int(sel[0]))
+        except ValueError as ex:
+            return fehler(self, ex)
+        self._laden()
+
+
+class AbsageDialog(Dialog):
+    """3.52: Anfrage ablehnen mit Absage-Mail (Grund wählbar) bzw. Rückmeldung, wenn ein Kunde ein Angebot abgelehnt hat."""
+
+    def __init__(self, parent, db, art, bid, fertig=None):
+        anfrage = art == "anfrage"
+        super().__init__(parent, "Anfrage ablehnen" if anfrage else "Rückmeldung zum abgelehnten Angebot")
+        self.resizable(True, True)
+        self.db, self.art, self.bid, self.fertig, self.anfrage = db, art, bid, fertig, anfrage
+        try:
+            self.d = db.absage_text(art, bid, "kapazitaet", "")
+        except Exception as ex:
+            self.d = None
+            fehler(parent, ex)
+            self.after(10, self.destroy)
+            return
+        r = 0
+        self.grund = tk.StringVar()
+        self.eigen = tk.StringVar()
+        self.geaendert = False
+        texte = [g["text"] for g in self.d["gruende"]]
+        if anfrage:
+            ttk.Label(self.inhalt, text="Grund").grid(row=r, column=0, sticky="w", padx=(0, 8), pady=3)
+            cb = ttk.Combobox(self.inhalt, textvariable=self.grund, values=texte, state="readonly", width=48)
+            cb.grid(row=r, column=1, sticky="we", pady=3)
+            self.grund.set(texte[0])
+            cb.bind("<<ComboboxSelected>>", lambda e: self._neu())
+            r += 1
+            ttk.Label(self.inhalt, text="Eigener Grund").grid(row=r, column=0, sticky="w", padx=(0, 8), pady=3)
+            ee = ttk.Entry(self.inhalt, textvariable=self.eigen, width=48)
+            ee.grid(row=r, column=1, sticky="we", pady=3)
+            ee.bind("<FocusOut>", lambda e: self._neu(nur_eigen=True))
+            r += 1
+        else:
+            ttk.Label(self.inhalt, text="Das Angebot ist als abgelehnt markiert. Dem Kunden kurz danken?", style="Info.TLabel").grid(
+                row=r, column=0, columnspan=2, sticky="w", pady=(0, 6))
+            r += 1
+        ttk.Label(self.inhalt, text="An").grid(row=r, column=0, sticky="w", padx=(0, 8), pady=3)
+        ttk.Label(self.inhalt, text=self.d["an"] or "– keine E-Mail-Adresse hinterlegt –").grid(row=r, column=1, sticky="w", pady=3)
+        r += 1
+        self.betreff = tk.StringVar(value=self.d["betreff"])
+        ttk.Label(self.inhalt, text="Betreff").grid(row=r, column=0, sticky="w", padx=(0, 8), pady=3)
+        ttk.Entry(self.inhalt, textvariable=self.betreff, width=48).grid(row=r, column=1, sticky="we", pady=3)
+        r += 1
+        self.text = tk.Text(self.inhalt, width=70, height=14, wrap="word")
+        self.text.grid(row=r, column=0, columnspan=2, sticky="nsew", pady=(6, 0))
+        self.text.insert("1.0", self.d["text"])
+        self.text.bind("<Key>", lambda e: setattr(self, "geaendert", True))
+        self.inhalt.rowconfigure(r, weight=1)
+        r += 1
+        k = ttk.Frame(self.inhalt)
+        k.grid(row=r, column=0, columnspan=2, sticky="e", pady=(10, 0))
+        if anfrage:
+            if self.d["an"]:
+                ttk.Button(k, text="Mail öffnen & ablehnen", style="Akzent.TButton", command=self._mail).pack(side="right")
+            ttk.Button(k, text="Ohne Mail ablehnen", command=self._ohne).pack(side="right", padx=(0, 6))
+            ttk.Button(k, text="Abbrechen", command=self.destroy).pack(side="right", padx=(0, 6))
+        else:
+            if self.d["an"]:
+                ttk.Button(k, text="Mail öffnen", style="Akzent.TButton", command=self._mail).pack(side="right")
+            ttk.Button(k, text="Keine Mail", command=self.destroy).pack(side="right", padx=(0, 6))
+
+    def zeigen(self):
+        if self.d is None:
+            return None
+        return super().zeigen()
+
+    def _key(self):
+        t = self.grund.get()
+        return next((g["key"] for g in self.d["gruende"] if g["text"] == t), "kapazitaet")
+
+    def _neu(self, nur_eigen=False):
+        if nur_eigen and self._key() != "eigen":
+            return
+        if self.geaendert and not nur_eigen and not messagebox.askyesno(
+                "Text ersetzen?", "Du hast den Text geändert. Mit dem neuen Grund wird er neu erstellt.", parent=self):
+            return
+        try:
+            n = self.db.absage_text(self.art, self.bid, self._key(), self.eigen.get())
+        except Exception as ex:
+            return fehler(self, ex)
+        self.text.delete("1.0", "end")
+        self.text.insert("1.0", n["text"])
+        self.geaendert = False
+
+    def _ablehnen(self, notiz):
+        self.db.anfrage_status(self.bid, "Abgelehnt", notiz)
+        if self.fertig:
+            try:
+                self.fertig()
+            except Exception:
+                pass
+
+    def _ohne(self):
+        try:
+            self._ablehnen("")
+        except Exception as ex:
+            return fehler(self, ex)
+        self.destroy()
+
+    def _mail(self):
+        an, betreff, text = self.d["an"], self.betreff.get(), self.text.get("1.0", "end").rstrip()
+        if self.anfrage:
+            try:
+                self._ablehnen("Absage-Mail: " + (self.eigen.get().strip() if self._key() == "eigen" and self.eigen.get().strip()
+                                                  else self.grund.get()))
+            except Exception as ex:
+                return fehler(self, ex)
+        von = self.d.get("absender") or ""
+        self.config(cursor="watch")
+        self.update()
+        ok, meldung = kern.sende_mit_outlook(an, betreff, text, [], von)
+        self.config(cursor="")
+        if ok and von and meldung == "KONTO_FEHLT":
+            messagebox.showwarning("Absender", "Die Mail ist in Outlook geöffnet." + konto_hinweis(von, meldung), parent=self)
+        if not ok and messagebox.askyesno("Outlook nicht erreichbar", f"Outlook konnte nicht geöffnet werden:\n{meldung}\n\n"
+                                                                       "Stattdessen dein Standard-Mailprogramm öffnen?", parent=self):
+            kern.mailto_fallback(an, betreff, text, [])
+        self.destroy()
+
+
+class WebsiteFotoDialog(Dialog):
+    """3.50: Foto für die Galerie auf der Website freigeben oder zurücknehmen."""
+
+    def __init__(self, parent, db, datei, nachher):
+        super().__init__(parent, "Foto auf der Website")
+        self.db, self.datei, self.nachher = db, datei, nachher
+        self.titel = tk.StringVar(value=datei.get("website_titel") or "")
+        self.material = tk.StringVar(value=datei.get("website_material") or "")
+        self.ok = tk.BooleanVar(value=bool(datei.get("website")))
+        ttk.Label(self.inhalt, text=f"Foto: {datei['name']}").grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 8))
+        ttk.Label(self.inhalt, text="Titel *").grid(row=1, column=0, sticky="w", padx=(0, 8), pady=3)
+        ttk.Entry(self.inhalt, textvariable=self.titel, width=46).grid(row=1, column=1, sticky="we", pady=3)
+        ttk.Label(self.inhalt, text="Material / Hinweis").grid(row=2, column=0, sticky="w", padx=(0, 8), pady=3)
+        ttk.Entry(self.inhalt, textvariable=self.material, width=46).grid(row=2, column=1, sticky="we", pady=3)
+        ttk.Checkbutton(self.inhalt, variable=self.ok, text="Auf dem Foto ist nichts, was auf den Kunden schließen lässt\n"
+                        "(Name, Adresse, Firmenlogo, Kennzeichen) – oder der Kunde ist einverstanden.").grid(
+            row=3, column=0, columnspan=2, sticky="w", pady=(8, 0))
+        ttk.Label(self.inhalt, text="Hochgeladen wird eine verkleinerte Kopie ohne Aufnahmedaten (Ort, Handymodell).\n"
+                                    "Höchstens 30 Fotos – die neuesten zuerst. Beispiel-Titel: „Ersatz-Halter für eine Gardinenstange“.",
+                  style="Info.TLabel").grid(row=4, column=0, columnspan=2, sticky="w", pady=(8, 0))
+        self.inhalt.columnconfigure(1, weight=1)
+        k = ttk.Frame(self.inhalt)
+        k.grid(row=5, column=0, columnspan=2, sticky="e", pady=(12, 0))
+        ttk.Button(k, text="Abbrechen", command=self.destroy).pack(side="right", padx=(6, 0))
+        ttk.Button(k, text="Speichern" if datei.get("website") else "Auf die Website", style="Akzent.TButton",
+                   command=self._an).pack(side="right")
+        if datei.get("website"):
+            ttk.Button(k, text="Von der Website nehmen", command=self._weg).pack(side="right", padx=(0, 6))
+
+    def _an(self):
+        if not self.ok.get():
+            return messagebox.showinfo("Website", "Bitte erst bestätigen, dass das Foto gezeigt werden darf.", parent=self)
+        try:
+            self.db.auftragsdatei_website(self.datei["id"], True, self.titel.get(), self.material.get())
+        except (ValueError, OSError) as ex:
+            return fehler(self, ex)
+        self.destroy()
+        self.nachher()
+
+    def _weg(self):
+        try:
+            self.db.auftragsdatei_website(self.datei["id"], False)
+        except (ValueError, OSError) as ex:
+            return fehler(self, ex)
+        self.destroy()
+        self.nachher()
+
+
+class EinkaufslisteFenster(tk.Toplevel):
+    """3.27: Filament unter Mindestbestand – bestellen, Wareneingang buchen."""
+
+    def __init__(self, parent, db):
+        super().__init__(parent)
+        self.app, self.db = parent, db
+        self.title("Einkaufsliste Filament")
+        self.transient(parent.winfo_toplevel())
+        self.geometry(passende_groesse(self, 820, 420))
+        f = ttk.Frame(self, padding=10)
+        f.pack(fill="both", expand=True)
+        leiste = ttk.Frame(f)
+        leiste.pack(fill="x", pady=(0, 6))
+        if db.kann("material"):
+            ttk.Button(leiste, text="Bestellt", command=self._bestellt).pack(side="left", padx=(0, 4))
+            ttk.Button(leiste, text="Merker entfernen", command=lambda: self._bestellt(0)).pack(side="left", padx=(0, 4))
+            ttk.Button(leiste, text="Eingetroffen …", style="Akzent.TButton", command=self._eingang).pack(side="left", padx=(0, 4))
+        ttk.Button(leiste, text="Liste kopieren", command=self._kopieren).pack(side="left", padx=(12, 4))
+        rahmen, self.tv = baum(f, [("bez", "Filament", 220, "w"), ("rest", "Rest g", 80, "e"), ("min", "Mindest g", 80, "e"),
+                                   ("vor", "Vorschlag", 80, "center"), ("kosten", "≈ Kosten", 85, "e"),
+                                   ("best", "Bestellt", 140, "center")], 12)
+        rahmen.pack(fill="both", expand=True)
+        self.summe = ttk.Label(f, text="", style="Info.TLabel")
+        self.summe.pack(anchor="w", pady=(6, 0))
+        self._laden()
+        self.bind("<Escape>", lambda e: self.destroy())
+
+    def _laden(self):
+        d = self.db.einkaufsliste()
+        self.liste = {str(x["id"]): x for x in d["liste"]}
+        self.tv.delete(*self.tv.get_children())
+        for x in d["liste"]:
+            name = " · ".join(t for t in [x["bezeichnung"], x["farbe"], x["typ"], x["hersteller"]] if t)
+            self.tv.insert("", "end", iid=str(x["id"]), values=(
+                name, zahl_de(x["rest"], 0), zahl_de(x["mindestbestand"], 0), f"{x['vorschlag']} Spule(n)", euro(x["kosten"]),
+                f"{datum_de(x['bestellt_am'])} · {zahl_de(x['bestellt_spulen'] or 0, 0)} Sp." if x["bestellt_am"] else "–"))
+        self.summe.configure(text=f"Summe offen ≈ {euro(d['summe'])}" if d["liste"] else
+                             "Kein Filament unter Mindestbestand – alles da.")
+
+    def _gewaehlt(self):
+        sel = self.tv.selection()
+        if not sel:
+            messagebox.showinfo("Hinweis", "Bitte zuerst eine Zeile anklicken.", parent=self)
+            return None
+        return self.liste[sel[0]]
+
+    def _bestellt(self, spulen=None):
+        x = self._gewaehlt()
+        if not x:
+            return
+        try:
+            self.db.material_bestellt(x["id"], x["vorschlag"] if spulen is None else spulen)
+        except ValueError as ex:
+            return fehler(self, ex)
+        self._laden()
+
+    def _eingang(self):
+        x = self._gewaehlt()
+        if not x:
+            return
+        d = Dialog(self, f"Eingetroffen: {x['bezeichnung']}")
+        anz = x["bestellt_spulen"] or x["vorschlag"] or 1
+        d.feld("anzahl", "Anzahl Spulen", zahl_de(anz, 0), 10)
+        mit_ausgabe = self.db.kann("ausgaben")
+        if mit_ausgabe:
+            d.ausgabe = tk.BooleanVar(value=True)
+            ttk.Checkbutton(d.inhalt, text="Gleich als Ausgabe buchen", variable=d.ausgabe).grid(row=d.zeile, column=1, sticky="w")
+            d.zeile += 1
+            d.feld("betrag", "Bezahlter Betrag (€)", zahl_de(anz * x["spulenpreis"]) if x["spulenpreis"] else "", 12)
+            d.feld("lieferant", "Lieferant", x["hersteller"], 30)
+
+        def pruefe():
+            w = d.werte()
+            mit = mit_ausgabe and d.ausgabe.get()
+            return self.db.wareneingang(x["id"], {"anzahl": zahl(w["anzahl"]), "als_ausgabe": mit,
+                                                  "betrag": zahl(w.get("betrag") or "0") if mit else 0,
+                                                  "lieferant": w.get("lieferant", "") if mit else ""}) or True
+        d.pruefe = pruefe
+        d.knoepfe("Buchen")
+        if d.zeigen():
+            self._laden()
+            self.app.alles_laden()
+
+    def _kopieren(self):
+        text = "\n".join(f"{x['vorschlag']} × {x['bezeichnung']}" + (f" {x['farbe']}" if x["farbe"] else "") + (f" ({x['typ']})" if x["typ"] else "")
+                         + (f" – {x['hersteller']}" if x["hersteller"] else "") + f" à {zahl_de(x['spulengewicht'], 0)} g"
+                         for x in self.liste.values() if not x["bestellt_am"])
+        self.clipboard_clear()
+        self.clipboard_append(text)
+        messagebox.showinfo("Kopiert", "Die Einkaufsliste ist in der Zwischenablage." if text else "Alles schon bestellt.", parent=self)
+
+
+class WartungFenster(tk.Toplevel):
+    """3.27: Wartungs-Erinnerung je Drucker nach Druckstunden oder Tagen."""
+
+    def __init__(self, parent, db):
+        super().__init__(parent)
+        self.app, self.db = parent, db
+        self.title("Drucker-Wartung")
+        self.transient(parent.winfo_toplevel())
+        self.geometry(passende_groesse(self, 900, 460))
+        f = ttk.Frame(self, padding=10)
+        f.pack(fill="both", expand=True)
+        leiste = ttk.Frame(f)
+        leiste.pack(fill="x", pady=(0, 6))
+        if db.kann("material"):
+            ttk.Button(leiste, text="Erledigt", style="Akzent.TButton", command=self._erledigt).pack(side="left", padx=(0, 4))
+            ttk.Button(leiste, text="Bearbeiten …", command=self._bearbeiten).pack(side="left", padx=(0, 4))
+            ttk.Button(leiste, text="+ Aufgabe …", command=lambda: self._bearbeiten(neu=True)).pack(side="left", padx=(0, 4))
+            ttk.Button(leiste, text="Entfernen", command=self._entfernen).pack(side="left", padx=(0, 4))
+            ttk.Button(leiste, text="Druckstunden setzen …", command=self._stunden).pack(side="left", padx=(12, 4))
+        rahmen, self.tv = baum(f, [("aufg", "Aufgabe", 330, "w"), ("int", "Intervall", 150, "center"), ("seit", "Seit Erledigung", 150, "center"),
+                                   ("zul", "Zuletzt", 90, "center"), ("st", "Status", 80, "center")], 14)
+        rahmen.pack(fill="both", expand=True)
+        self.tv.tag_configure("faellig", foreground="#B00020")
+        self.tv.tag_configure("bald", foreground="#9A5B00")
+        self.tv.tag_configure("kopf", font=("Segoe UI", 10, "bold"))
+        ttk.Label(f, text="Intervalle sind Richtwerte für Bambu-Lab-Drucker und änderbar. Die Druckstunden zählt das Programm, solange "
+                          "der Drucker verbunden ist – den Gesamtzähler (z. B. aus Bambu Handy) übernimmst du mit „Druckstunden setzen“.",
+                  style="Info.TLabel", wraplength=px(860)).pack(anchor="w", pady=(6, 0))
+        self._laden()
+        self.bind("<Escape>", lambda e: self.destroy())
+
+    def _laden(self):
+        self.tv.delete(*self.tv.get_children())
+        self.daten = self.db.wartung_uebersicht()
+        self.aufgaben = {}
+        for i, d in enumerate(self.daten["drucker"]):
+            self.tv.insert("", "end", iid=f"d{i}", tags=("kopf",), values=(
+                f"{d['drucker']} – {zahl_de(d['stunden'], 1)} Druckstunden" + ("" if d["live"] else " (selbst eintragen)"), "", "", "", ""))
+            for w in d["aufgaben"]:
+                self.aufgaben[str(w["id"])] = (w, d["drucker"])
+                intervall = " / ".join(x for x in [f"{zahl_de(w['intervall_stunden'], 0)} h" if w["intervall_stunden"] else "",
+                                                     f"{w['intervall_tage']} Tage" if w["intervall_tage"] else ""] if x)
+                seit = " / ".join(x for x in [f"{zahl_de(w['seit_stunden'], 0)} h" if w["intervall_stunden"] else "",
+                                                f"{w['seit_tagen']} Tage" if w["intervall_tage"] and w["seit_tagen"] is not None else ""] if x)
+                self.tv.insert("", "end", iid=str(w["id"]), tags=("faellig",) if w["faellig"] else ("bald",) if w["bald"] else (),
+                               values=("    " + w["aufgabe"], intervall, seit, datum_de(w["zuletzt_datum"]) if w["zuletzt_datum"] else "–",
+                                       "fällig" if w["faellig"] else "bald" if w["bald"] else "ok"))
+
+    def _gewaehlt(self):
+        sel = self.tv.selection()
+        if not sel or sel[0] not in self.aufgaben:
+            messagebox.showinfo("Hinweis", "Bitte zuerst eine Aufgabe anklicken.", parent=self)
+            return None, None
+        return self.aufgaben[sel[0]]
+
+    def _drucker_gewaehlt(self):
+        sel = self.tv.selection()
+        if sel and sel[0].startswith("d"):
+            return self.daten["drucker"][int(sel[0][1:])]["drucker"]
+        if sel and sel[0] in self.aufgaben:
+            return self.aufgaben[sel[0]][1]
+        return self.daten["drucker"][0]["drucker"] if self.daten["drucker"] else "Drucker"
+
+    def _erledigt(self):
+        w, _ = self._gewaehlt()
+        if not w:
+            return
+        try:
+            self.db.wartung_erledigt(w["id"])
+        except ValueError as ex:
+            return fehler(self, ex)
+        self._laden()
+        self.app.alles_laden()
+
+    def _bearbeiten(self, neu=False):
+        w, drucker = (None, self._drucker_gewaehlt()) if neu else self._gewaehlt()
+        if not neu and not w:
+            return
+        w = w or {}
+        d = Dialog(self, "Wartungsaufgabe")
+        d.feld("aufgabe", "Aufgabe *", w.get("aufgabe", ""), 46)
+        d.feld("h", "alle … Druckstunden", zahl_de(w["intervall_stunden"], 0) if w.get("intervall_stunden") else "", 10, hinweis="leer = nur Tage")
+        d.feld("t", "oder alle … Tage", w.get("intervall_tage") or "", 10, hinweis="leer = nur Stunden")
+        d.feld("hinweis", "Hinweis", w.get("hinweis") or "", 46)
+        d.pruefe = lambda: self.db.speichere_wartung({"drucker": drucker, "aufgabe": d.werte()["aufgabe"],
+                                                      "intervall_stunden": zahl(d.werte()["h"] or "0"),
+                                                      "intervall_tage": zahl(d.werte()["t"] or "0"),
+                                                      "hinweis": d.werte()["hinweis"]}, w.get("id"))
+        d.knoepfe("Speichern")
+        if d.zeigen():
+            self._laden()
+
+    def _entfernen(self):
+        w, _ = self._gewaehlt()
+        if w and messagebox.askyesno("Entfernen", f"Aufgabe „{w['aufgabe']}“ entfernen?", parent=self):
+            self.db.loesche_wartung(w["id"])
+            self._laden()
+
+    def _stunden(self):
+        name = self._drucker_gewaehlt()
+        akt = next((x["stunden"] for x in self.daten["drucker"] if x["drucker"] == name), 0)
+        d = Dialog(self, f"Druckstunden {name}")
+        d.feld("h", "Druckstunden gesamt", zahl_de(akt, 1), 12, hinweis="z. B. aus Bambu Handy")
+        d.pruefe = lambda: self.db.druckerstunden_setzen(name, zahl(d.werte()["h"])) is not None or True
+        d.knoepfe("Übernehmen")
+        if d.zeigen():
+            self._laden()
+            self.app.alles_laden()
+
+
+class LagerartikelDialog(Dialog):
+    KEIN = "– kein Material –"
+
+    def __init__(self, parent, db, a=None):
+        super().__init__(parent, "Lagerartikel bearbeiten" if a else "Neuer Lagerartikel")
+        self.db = db
+        a = dict(a) if a else {}
+        self.mats = {f"{m['matnr']} – {m['bezeichnung']} {m['farbe'] or ''}".strip(): m["id"] for m in db.materialien()}
+        self.feld("bezeichnung", "Bezeichnung *", a.get("bezeichnung", ""), 44)
+        self.feld("preis", "Verkaufspreis je Stück (€)", zahl_de(a.get("preis") or 0), 12)
+        self.feld("mindestbestand", "Mindestbestand (Stück)", zahl_de(a.get("mindestbestand") or 0, 0), 12, hinweis="darunter: Hinweis auf der Startseite")
+        cb = self.feld("material", "Material", next((n for n, i in self.mats.items() if i == a.get("material_id")), self.KEIN), 40,
+                       werte=[self.KEIN] + list(self.mats))
+        cb.configure(state="readonly")
+        self.feld("gramm", "Gewicht je Stück (g)", zahl_de(a["gramm"], 1) if a.get("gramm") else "", 12, hinweis="wird beim Drucken abgebucht")
+        self.feld("artnr", "Artikel-Nr.", a.get("artnr", ""), 12, hinweis="leer = automatisch")
+        self.feld("notiz", "Notiz", a.get("notiz") or "", 44)
+        self.knoepfe("Speichern")
+
+    def pruefe(self):
+        w = self.werte()
+        return dict(bezeichnung=w["bezeichnung"], preis=zahl(w["preis"] or "0"), mindestbestand=zahl(w["mindestbestand"] or "0"),
+                    material_id=self.mats.get(w["material"]), gramm=zahl(w["gramm"] or "0"), artnr=w["artnr"], notiz=w["notiz"])
+
+
+
+class FahrtDialog(Dialog):
+    """3.28: Geschäftsfahrt eintragen oder ändern."""
+    FREI, KEIN = "– Ziel frei eingeben –", "– keine Zuordnung –"
+
+    def __init__(self, parent, db, f=None, vorlage=None):
+        super().__init__(parent, "Fahrt bearbeiten" if f else "Fahrt eintragen")
+        self.db, self.fid = db, (f["id"] if f else None)
+        f = dict(f) if f else dict({"datum": dt.date.today().isoformat(), "zweck": "Kundentermin", "ziel": "", "km_einfach": "",
+                                    "hin_zurueck": 1}, **(vorlage or {}))
+        konst = db.konstanten() if hasattr(db, "konstanten") else {}
+        zwecke = konst.get("fahrt_zwecke") or ["Kundentermin", "Lieferung an Kunden", "Paketabgabe", "Einkauf", "Sonstiges geschäftlich"]
+        self.satz = f.get("satz") or zahl(db.einstellungen().get("km_satz") or "0,30")
+        self.wahl = {}
+        for z in db.fahrtziele():
+            self.wahl["Ziel: " + z["name"] + (f" ({zahl_de(z['km'], 1)} km)" if z["km"] else "")] = ("z", z)
+        self.kunden = [k for k in db.kunden() if not k.get("anonymisiert")]
+        for k in self.kunden:
+            self.wahl["Kunde: " + k["name"] + (f", {k['ort']}" if k["ort"] else "")] = ("k", k)
+        start = next((t for t, (a, x) in self.wahl.items() if (a == "k" and x["id"] == f.get("kunde_id")) or
+                      (a == "z" and x["id"] == f.get("ziel_id"))), self.FREI)
+        self.feld("datum", "Datum *", datum_de(f["datum"]), 12)
+        self.feld("zweck", "Zweck *", f["zweck"], 30, werte=zwecke).configure(state="readonly")
+        cb = self.feld("wohin", "Wohin?", start, 44, werte=[self.FREI] + list(self.wahl))
+        cb.configure(state="readonly")
+        cb.bind("<<ComboboxSelected>>", lambda e: self._gewaehlt())
+        self.feld("ziel", "Ziel *", f.get("ziel") or "", 44)
+        e = self.feld("km", "Entfernung einfache Strecke (km) *", zahl_de(f["km_einfach"], 1) if f.get("km_einfach") else "", 10)
+        self.hz = tk.BooleanVar(value=bool(f.get("hin_zurueck", 1)))
+        ttk.Checkbutton(self.inhalt, text="hin und zurück", variable=self.hz, command=self._summe).grid(row=self.zeile, column=1, sticky="w")
+        self.zeile += 1
+        self.beleg_cb = self.feld("beleg", "Gehört zu", self.KEIN, 44, werte=[self.KEIN])
+        self.beleg_cb.configure(state="readonly")
+        self.belege = {}
+        self.feld("notiz", "Notiz", f.get("notiz") or "", 44)
+        self.summe = ttk.Label(self.inhalt, text="", style="Info.TLabel")
+        self.summe.grid(row=self.zeile, column=1, sticky="w")
+        self.zeile += 1
+        self.felder["km"].trace_add("write", lambda *a: self._summe())
+        self._belege_fuellen(f.get("art"), f.get("beleg_id"))
+        self._summe()
+        self.knoepfe("Speichern")
+
+    def _summe(self):
+        km = zahl(self.felder["km"].get() or "0") * (2 if self.hz.get() else 1) if self.felder["km"].get().strip() else 0
+        self.summe.configure(text=f"{zahl_de(km, 1)} km × {zahl_de(self.satz, 2)} € = {euro(km * self.satz)}" if km else "")
+
+    def _belege_fuellen(self, art=None, bid=None):
+        self.belege = {}
+        a, x = self.wahl.get(self.felder["wohin"].get(), (None, None))
+        if a == "k":
+            for r in self.db.rechnungen("Alle", ""):
+                if r["kunde"] == x["name"]:
+                    self.belege[f"Rechnung {r['nr']} · {datum_de(r['datum'])}"] = ("rechnung", r["id"])
+            for g in self.db.angebote("Alle", ""):
+                if g["kunde"] == x["name"]:
+                    self.belege[f"Angebot {g['nr']} · {datum_de(g['datum'])}"] = ("angebot", g["id"])
+        self.beleg_cb.configure(values=[self.KEIN] + list(self.belege))
+        self.felder["beleg"].set(next((t for t, v in self.belege.items() if v == (art, bid)), self.KEIN))
+
+    def _gewaehlt(self):
+        a, x = self.wahl.get(self.felder["wohin"].get(), (None, None))
+        if a == "z":
+            self.felder["ziel"].set(x["name"] + (f", {x['adresse']}" if x["adresse"] else ""))
+            if x["km"]:
+                self.felder["km"].set(zahl_de(x["km"], 1))
+            if x["zweck"]:
+                self.felder["zweck"].set(x["zweck"])
+        elif a == "k":
+            i = self.db.fahrt_kunde_info(x["id"])
+            self.felder["ziel"].set(i["ziel"])
+            if i["km"]:
+                self.felder["km"].set(zahl_de(i["km"], 1))
+            if self.felder["zweck"].get() not in ("Kundentermin", "Lieferung an Kunden"):
+                self.felder["zweck"].set("Kundentermin")
+        self._belege_fuellen()
+        self._summe()
+
+    def pruefe(self):
+        w = self.werte()
+        a, x = self.wahl.get(w["wohin"], (None, None))
+        art, bid = self.belege.get(w["beleg"], (None, None))
+        d = dict(datum=datum_iso(w["datum"]), zweck=w["zweck"], ziel=w["ziel"], km_einfach=zahl(w["km"] or "0"), hin_zurueck=self.hz.get(),
+                 kunde_id=x["id"] if a == "k" else None, ziel_id=x["id"] if a == "z" else None, art=art, beleg_id=bid, notiz=w["notiz"])
+        return self.db.speichere_fahrt(d, self.fid)
+
+
+class FahrtzieleFenster(tk.Toplevel):
+    """3.28: feste Ziele (Postfiliale, Baumarkt …) mit Entfernung."""
+
+    def __init__(self, parent, db):
+        super().__init__(parent)
+        self.title("Feste Ziele")
+        self.transient(parent)
+        self.db = db
+        ttk.Label(self, text="Ziele, zu denen du öfter fährst – mit Entfernung (einfache Strecke). Bei Kunden merkt sich das Programm "
+                             "die Entfernung bei der ersten Fahrt.", style="Info.TLabel", wraplength=px(520)).pack(anchor="w", padx=10, pady=(10, 4))
+        rahmen, self.tv = baum(self, [("name", "Name", 200, "w"), ("adr", "Adresse", 180, "w"), ("km", "km", 60, "e"),
+                                      ("zweck", "Zweck", 130, "w")], 8)
+        rahmen.pack(fill="both", expand=True, padx=10)
+        self.tv.bind("<Double-1>", lambda e: self.bearbeiten())
+        f = ttk.Frame(self)
+        f.pack(fill="x", padx=10, pady=10)
+        ttk.Button(f, text="+ Neues Ziel", command=lambda: self.bearbeiten(neu=True), style="Akzent.TButton").pack(side="left")
+        ttk.Button(f, text="Bearbeiten", command=self.bearbeiten).pack(side="left", padx=4)
+        ttk.Button(f, text="Entfernen", command=self.entfernen).pack(side="left")
+        ttk.Button(f, text="Schließen", command=self.destroy).pack(side="right")
+        self.laden()
+
+    def laden(self):
+        self.tv.delete(*self.tv.get_children())
+        self.ziele = {z["id"]: z for z in self.db.fahrtziele()}
+        for z in self.ziele.values():
+            self.tv.insert("", "end", iid=str(z["id"]), values=(z["name"], z["adresse"] or "", zahl_de(z["km"], 1) if z["km"] else "–", z["zweck"] or ""))
+
+    def bearbeiten(self, neu=False):
+        zid = None if neu else auswahl(self.tv)
+        if not neu and zid is None:
+            return messagebox.showinfo("Hinweis", "Bitte zuerst ein Ziel anklicken.", parent=self)
+        z = self.ziele.get(zid) or {"name": "", "adresse": "", "km": 0, "zweck": "Paketabgabe"}
+        d = Dialog(self, "Ziel bearbeiten" if zid else "Neues Ziel")
+        d.feld("name", "Name *", z["name"], 36)
+        d.feld("adresse", "Adresse", z["adresse"] or "", 36)
+        d.feld("km", "Entfernung einfache Strecke (km)", zahl_de(z["km"], 1) if z["km"] else "", 10)
+        konst = self.db.konstanten() if hasattr(self.db, "konstanten") else {}
+        d.feld("zweck", "Zweck", z["zweck"] or "Sonstiges geschäftlich", 30,
+               werte=konst.get("fahrt_zwecke") or ["Kundentermin", "Lieferung an Kunden", "Paketabgabe", "Einkauf", "Sonstiges geschäftlich"]
+               ).configure(state="readonly")
+        d.pruefe = lambda: self.db.speichere_fahrtziel(dict(d.werte(), km=zahl(d.werte()["km"] or "0")), zid)
+        d.knoepfe("Speichern")
+        if d.zeigen():
+            self.laden()
+
+    def entfernen(self):
+        zid = auswahl(self.tv)
+        if zid is not None and messagebox.askyesno("Entfernen", f"Ziel „{self.ziele[zid]['name']}“ entfernen?", parent=self):
+            self.db.loesche_fahrtziel(zid)
+            self.laden()
+
+
+class ArbeitszeitDialog(tk.Toplevel):
+    """3.38: Arbeitszeit zu einem Angebot/einer Rechnung – mit Rohgewinn und Stundenlohn."""
+    TAET = ["Beratung / Absprache", "Konstruktion / Datei vorbereiten", "Slicen / Druck einrichten", "Nacharbeit",
+            "Verpacken / Versand", "Sonstiges"]
+
+    def __init__(self, parent, db, art, bid):
+        super().__init__(parent)
+        self.db, self.art, self.bid = db, art, bid
+        self.title("Arbeitszeit")
+        self.transient(parent.winfo_toplevel())
+        f = ttk.Frame(self, padding=10)
+        f.pack(fill="both", expand=True)
+        darf = db.kann("rechnungen") or db.kann("angebote")
+        leiste = ttk.Frame(f)
+        leiste.pack(fill="x", pady=(0, 6))
+        if darf:
+            for m in (15, 30, 60):
+                ttk.Button(leiste, text=f"+ {m} Min.", command=lambda m=m: self._neu(m, "Sonstiges", "")).pack(side="left", padx=(0, 4))
+            ttk.Button(leiste, text="+ Zeit eintragen …", style="Akzent.TButton", command=self._dialog).pack(side="left", padx=(0, 4))
+            ttk.Button(leiste, text="Löschen", command=self._loeschen).pack(side="left")
+        rahmen, self.tv = baum(f, [("dat", "Datum", 90, "center"), ("t", "Tätigkeit", 220, "w"), ("min", "Dauer", 80, "e"),
+                                   ("n", "Notiz", 160, "w")], 8)
+        rahmen.pack(fill="both", expand=True)
+        self.info = ttk.Label(f, text="", wraplength=px(560))
+        self.info.pack(anchor="w", pady=(8, 0))
+        ttk.Label(f, text="Ohne Versand; Maschinen- und Fixkosten sind nicht abgezogen. Angebot und Rechnung zählen zusammen.",
+                  style="Info.TLabel", wraplength=px(560)).pack(anchor="w", pady=(2, 0))
+        self._laden()
+        self.bind("<Escape>", lambda e: self.destroy())
+
+    @staticmethod
+    def _dauer(m):
+        return f"{m // 60} Std. {m % 60} Min." if m >= 60 else f"{m} Min."
+
+    def _laden(self):
+        self.tv.delete(*self.tv.get_children())
+        for z in self.db.arbeitszeiten(self.art, self.bid):
+            self.tv.insert("", "end", iid=str(z["id"]), values=(datum_de(z["datum"]), z["taetigkeit"] or "", self._dauer(z["minuten"]), z["notiz"] or ""))
+        a = self.db.auftrag_auswertung(self.art, self.bid)
+        self.info.configure(text="Noch keine Zeit erfasst." if not a["minuten"] else
+                            f"{self._dauer(a['minuten'])} · Ware {euro(a['umsatz'])} − Material {euro(a['material'])} = {euro(a['rohgewinn'])} "
+                            f"→ {euro(a['stundenlohn']) + ' pro Stunde' if a['stundenlohn'] is not None else '–'}")
+
+    def _neu(self, minuten, taetigkeit, notiz, datum=None):
+        try:
+            self.db.arbeitszeit_speichern({"art": self.art, "beleg_id": self.bid, "minuten": minuten, "taetigkeit": taetigkeit,
+                                           "notiz": notiz, "datum": datum})
+        except Exception as ex:
+            return fehler(self, ex)
+        self._laden()
+
+    def _dialog(self):
+        d = Dialog(self, "Arbeitszeit eintragen")
+        d.feld("datum", "Datum", datum_de(dt.date.today().isoformat()), 12)
+        d.feld("minuten", "Dauer (Minuten)", "30", 8)
+        d.feld("taetigkeit", "Tätigkeit", "Slicen / Druck einrichten", 32, werte=self.TAET).configure(state="readonly")
+        d.feld("notiz", "Notiz", "", 40)
+        d.pruefe = lambda: self.db.arbeitszeit_speichern({"art": self.art, "beleg_id": self.bid, "minuten": zahl(d.werte()["minuten"] or "0"),
+                                                          "taetigkeit": d.werte()["taetigkeit"], "notiz": d.werte()["notiz"],
+                                                          "datum": datum_iso(d.werte()["datum"])})
+        d.knoepfe("Speichern")
+        if d.zeigen():
+            self._laden()
+
+    def _loeschen(self):
+        zid = auswahl(self.tv)
+        if zid is not None:
+            self.db.arbeitszeit_loeschen(zid)
+            self._laden()
+
+class KontoauszugDialog(Dialog):
+    """3.25: Umsätze eines Kontoauszugs prüfen und zuordnen (Zahlung zu Rechnung, Ausgabe, privat)."""
+    NICHT, PRIVAT = "– nicht zuordnen –", "Privat / nicht relevant (ausblenden)"
+
+    def __init__(self, parent, db, erg, name):
+        super().__init__(parent, "Kontoauszug abgleichen" if name else "Offene Umsätze")
+        self.resizable(True, True)
+        self.db = db
+        self.auswahl = {}   # umsatz-id -> (StringVar, {Text: Aktion})
+        if name:
+            info = (f"{len(erg['umsaetze'])} Umsätze" + (f" vom {datum_de(erg['von'])} bis {datum_de(erg['bis'])}" if erg.get("von") else "")
+                    + f" · {erg['neu']} neu" + (f", {erg['bekannt']} schon bekannt" if erg["bekannt"] else "")
+                    + ". Sicher erkannte Zahlungen (✓) sind vorausgewählt, ★ = Vorschlag.")
+            ttk.Label(self.inhalt, text=info, style="Info.TLabel", wraplength=px(720)).grid(row=0, column=0, columnspan=3, sticky="w")
+        aussen = ttk.Frame(self.inhalt)
+        aussen.grid(row=1, column=0, columnspan=3, sticky="nsew", pady=(8, 0))
+        self.inhalt.rowconfigure(1, weight=1)
+        lw = tk.Canvas(aussen, highlightthickness=0, width=px(760), height=px(460))
+        sb = ttk.Scrollbar(aussen, orient="vertical", command=lw.yview)
+        liste = ttk.Frame(lw)
+        liste.bind("<Configure>", lambda e: lw.configure(scrollregion=lw.bbox("all")))
+        lw.create_window((0, 0), window=liste, anchor="nw")
+        lw.configure(yscrollcommand=sb.set)
+        lw.pack(side="left", fill="both", expand=True)
+        sb.pack(side="right", fill="y")
+        rad = lambda e: lw.yview_scroll(int(-e.delta / 120), "units")
+        aussen.bind("<Enter>", lambda e: lw.bind_all("<MouseWheel>", rad))
+        aussen.bind("<Leave>", lambda e: lw.unbind_all("<MouseWheel>"))
+        offene = erg["offene_rechnungen"]
+        darf_ausgabe = db.kann("ausgaben")
+        zeile = 0
+        for gruppe, umsaetze in (("Eingänge", [u for u in erg["umsaetze"] if u["betrag"] > 0]),
+                                 ("Abgänge", [u for u in erg["umsaetze"] if u["betrag"] < 0])):
+            if not umsaetze:
+                continue
+            ttk.Label(liste, text=gruppe, font=("Segoe UI", 11, "bold"), foreground=TEAL).grid(row=zeile, column=0, sticky="w", pady=(6, 2))
+            zeile += 1
+            for u in umsaetze:
+                ein, v = u["betrag"] > 0, u.get("vorschlag")
+                kopf = f"{datum_de(u['datum'])}   {u['name'] or '(ohne Namen)'}"
+                ttk.Label(liste, text=kopf, font=("Segoe UI", 10, "bold")).grid(row=zeile, column=0, sticky="w", pady=(6, 0))
+                ttk.Label(liste, text=("+" if ein else "") + euro(u["betrag"]), font=("Segoe UI", 10, "bold"),
+                          foreground="#1B7F3B" if ein else "#1F2A30").grid(row=zeile, column=1, sticky="e", padx=(10, 0))
+                zeile += 1
+                if u["zweck"]:
+                    ttk.Label(liste, text=u["zweck"][:160], foreground="#6B7B83", wraplength=px(700)).grid(row=zeile, column=0, columnspan=2, sticky="w")
+                    zeile += 1
+                if u["status"] != "offen":
+                    ttk.Label(liste, text="✓ " + (u.get("info") or u["status"]), foreground="#1B7F3B").grid(row=zeile, column=0, sticky="w")
+                    zeile += 1
+                    continue
+                optionen = {self.NICHT: None}
+                start = self.NICHT
+                if ein:
+                    for r in offene:
+                        t = f"{'★ ' if v and v['rechnung_id'] == r['id'] else ''}Zahlung zu {r['nr']} – {r['kunde']} (offen {euro(r['offen_betrag'])})"
+                        optionen[t] = {"art": "zahlung", "rechnung_id": r["id"]}
+                        if v and v["sicher"] and v["rechnung_id"] == r["id"]:
+                            start = t
+                    tipp = ((("✓ " if v["sicher"] else "Vorschlag: ") + f"{v['nr']} – {v['grund']}"
+                             + (f" · {euro(v['ueberzahlung'])} mehr als offen" if v.get("ueberzahlung") else ""))
+                            if v else ("Keine passende Rechnung erkannt." if offene else "Keine offenen Rechnungen."))
+                else:
+                    if darf_ausgabe:
+                        for k in erg["kategorien"]:
+                            optionen[f"{'★ ' if v and v['kategorie'] == k else ''}Ausgabe: {k}"] = {"art": "ausgabe", "kategorie": k}
+                    tipp = f"Abgang – als Ausgabe buchen, wenn er zum Gewerbe gehört (Vorschlag: {v['kategorie'] if v else 'Sonstiges'})."
+                optionen[self.PRIVAT] = {"art": "ignorieren"}
+                var = tk.StringVar(value=start)
+                cb = ttk.Combobox(liste, textvariable=var, values=list(optionen), state="readonly", width=78)
+                cb.grid(row=zeile, column=0, columnspan=2, sticky="we", pady=(2, 0))
+                cb.bind("<<ComboboxSelected>>", lambda e: self._zaehlen())
+                zeile += 1
+                ttk.Label(liste, text=tipp, foreground="#6B7B83").grid(row=zeile, column=0, columnspan=2, sticky="w")
+                zeile += 1
+                self.auswahl[u["id"]] = (var, optionen)
+        ttk.Label(self.inhalt, text="Als Ausgabe gebuchte Abgänge bekommen „Beleg fehlt“ – den Beleg bitte bei der Ausgabe hinterlegen.",
+                  style="Info.TLabel").grid(row=2, column=0, columnspan=3, sticky="w", pady=(8, 0))
+        f = ttk.Frame(self.inhalt)
+        f.grid(row=3, column=0, columnspan=3, sticky="e", pady=(10, 0))
+        ttk.Button(f, text="Abbrechen", command=self.destroy).pack(side="right", padx=(6, 0))
+        self.k_ok = ttk.Button(f, text="Buchen", command=self._buchen, style="Akzent.TButton")
+        self.k_ok.pack(side="right")
+        self._zaehlen()
+
+    def _aktionen(self):
+        erg = []
+        for uid, (var, optionen) in self.auswahl.items():
+            a = optionen.get(var.get())
+            if a:
+                erg.append({"id": uid, **a})
+        return erg
+
+    def _zaehlen(self):
+        n = len(self._aktionen())
+        self.k_ok.configure(text=f"{n} {'Umsatz' if n == 1 else 'Umsätze'} buchen" if n else "Nichts zu buchen",
+                            state="normal" if n else "disabled")
+
+    def _buchen(self):
+        aktionen = self._aktionen()
+        rids = [a["rechnung_id"] for a in aktionen if a["art"] == "zahlung"]
+        if len(rids) != len(set(rids)) and not messagebox.askyesno(
+                "Mehrere Zahlungen zu einer Rechnung?", "Mindestens einer Rechnung sind mehrere Umsätze zugeordnet "
+                "(z. B. Teilzahlungen). Trotzdem buchen?", parent=self):
+            return
+        try:
+            r = self.db.kontoauszug_buchen(aktionen)
+        except ValueError as ex:
+            return fehler(self, ex)
+        t = ", ".join(x for x in [r["zahlungen"] and f"{r['zahlungen']} Zahlung(en) erfasst",
+                                  r["ausgaben"] and f"{r['ausgaben']} Ausgabe(n) gebucht",
+                                  r["ignoriert"] and f"{r['ignoriert']} ausgeblendet"] if x) or "Nichts gebucht"
+        if r["fehler"]:
+            messagebox.showwarning("Nicht alles gebucht", t + ".\n\nNicht gebucht:\n" + "\n".join(r["fehler"]), parent=self)
+        else:
+            messagebox.showinfo("Kontoauszug", t + ".", parent=self)
+        self.ergebnis = r
+        self.destroy()
+
+
+class BriefDialog(Dialog):
+    """3.21: Brief schreiben – Empfänger (Kunde oder freie Anschrift), Vorlage, Betreff, Text."""
+    FREI = "– freie Anschrift (kein Kunde) –"
+
+    def __init__(self, parent, db, brief=None):
+        b = dict(brief) if brief else {}
+        super().__init__(parent, f"Brief {b['nr']}" if b else "Neuer Brief")
+        self.resizable(True, True)
+        self.db, self.bid = db, b.get("id")
+        self.kunden = {f"{k['kdnr']} – {k['name']}": k["id"] for k in db.kunden() if not k.get("anonymisiert")}
+        self.vorlagen = {v["name"]: v for v in db.briefvorlagen()}
+        akt = next((n for n, i in self.kunden.items() if i == b.get("kunde_id")), self.FREI)
+        self.feld("datum", "Datum", datum_de(b.get("datum")) if b else dt.date.today().strftime("%d.%m.%Y"), 14)
+        cb = self.feld("kunde", "Empfänger", akt, 46, werte=[self.FREI] + list(self.kunden))
+        cb.configure(state="readonly")
+        cb.bind("<<ComboboxSelected>>", lambda e: self._kunde_gewaehlt())
+        ttk.Label(self.inhalt, text="Anschrift").grid(row=self.zeile, column=0, sticky="nw", pady=3)
+        self.anschrift = tk.Text(self.inhalt, width=46, height=5, font=("Segoe UI", 10), wrap="none")
+        self.anschrift.grid(row=self.zeile, column=1, sticky="we", pady=3)
+        self.anschrift.insert("1.0", b.get("empfaenger", ""))
+        ttk.Label(self.inhalt, text="höchstens 6 Zeilen\n(steht im Fenster\ndes Umschlags)", foreground="#6B7B83",
+                  justify="left").grid(row=self.zeile, column=2, sticky="nw", padx=(8, 0))
+        self.zeile += 1
+        zv = self.feld("vorlage", "Vorlage", b.get("vorlage") or "", 46, werte=list(self.vorlagen))
+        zv.configure(state="readonly")
+        ttk.Button(self.inhalt, text="Übernehmen", command=self._vorlage).grid(row=self.zeile - 1, column=2, sticky="w", padx=(8, 0))
+        self.feld("betreff", "Betreff *", b.get("betreff", ""), 70)
+        ttk.Label(self.inhalt, text="Text *").grid(row=self.zeile, column=0, sticky="nw", pady=3)
+        self.text = tk.Text(self.inhalt, width=80, height=20, font=("Segoe UI", 10), wrap="word", undo=True)
+        self.text.grid(row=self.zeile, column=1, columnspan=2, sticky="nsew", pady=3)
+        self.inhalt.rowconfigure(self.zeile, weight=1)
+        self.text.insert("1.0", b.get("text", ""))
+        self.zeile += 1
+        ttk.Label(self.inhalt, text="Platzhalter: {NAME} {FIRMA} {INHABER} {DATUM} {KDNR} {STEUERNR} · [eckige Klammern] von Hand ersetzen",
+                  foreground="#6B7B83").grid(row=self.zeile, column=1, columnspan=2, sticky="w")
+        self.zeile += 1
+        self.unbind("<Return>")
+        self.knoepfe("Speichern")
+        self.unbind("<Return>")
+
+    def _kunde_gewaehlt(self):
+        kid = self.kunden.get(self.felder["kunde"].get())
+        if kid:
+            try:
+                self.anschrift.delete("1.0", "end")
+                self.anschrift.insert("1.0", self.db.kunde_anschrift(kid))
+            except Exception as ex:
+                fehler(self, ex)
+
+    def _vorlage(self):
+        v = self.vorlagen.get(self.felder["vorlage"].get())
+        if not v:
+            return messagebox.showinfo("Vorlage", "Bitte zuerst eine Vorlage wählen.", parent=self)
+        if self.text.get("1.0", "end").strip() and not messagebox.askyesno(
+                "Vorlage übernehmen", "Betreff und Text werden durch die Vorlage ersetzt. Fortfahren?", parent=self):
+            return
+        self.felder["betreff"].set(v["betreff"])
+        self.text.delete("1.0", "end")
+        self.text.insert("1.0", v["text"])
+
+    def pruefe(self):
+        w = self.werte()
+        d = dict(datum=datum_iso(w["datum"]) or w["datum"], kunde_id=self.kunden.get(w["kunde"]),
+                 empfaenger=self.anschrift.get("1.0", "end").strip(), betreff=w["betreff"],
+                 text=self.text.get("1.0", "end").rstrip(), vorlage=w["vorlage"])
+        if "[" in d["text"] + d["betreff"] and not messagebox.askyesno(
+                "Noch auszufüllen", "Im Brief stehen noch Stellen in [eckigen Klammern]. Trotzdem speichern?", parent=self):
+            raise ValueError("Bitte die Stellen in [eckigen Klammern] ausfüllen.")
+        return self.db.speichere_brief(d, self.bid)
+
+
+class BriefvorlagenDialog(Dialog):
+    """3.21: Briefvorlagen ansehen, ändern, neu anlegen, löschen."""
+
+    def __init__(self, parent, db):
+        super().__init__(parent, "Briefvorlagen")
+        self.resizable(True, True)
+        self.db, self.vid = db, None
+        links = ttk.Frame(self.inhalt)
+        links.grid(row=0, column=0, rowspan=4, sticky="ns", padx=(0, 12))
+        self.liste = tk.Listbox(links, width=30, height=24, exportselection=False, font=("Segoe UI", 10))
+        self.liste.pack(fill="y", expand=True)
+        self.liste.bind("<<ListboxSelect>>", lambda e: self._zeigen())
+        ttk.Button(links, text="+ Neue Vorlage", command=self._neu).pack(fill="x", pady=(6, 0))
+        self.name = tk.StringVar()
+        self.betreff = tk.StringVar()
+        ttk.Label(self.inhalt, text="Name").grid(row=0, column=1, sticky="w")
+        ttk.Entry(self.inhalt, textvariable=self.name, width=60).grid(row=0, column=2, sticky="we", pady=3)
+        ttk.Label(self.inhalt, text="Betreff").grid(row=1, column=1, sticky="w")
+        ttk.Entry(self.inhalt, textvariable=self.betreff, width=60).grid(row=1, column=2, sticky="we", pady=3)
+        ttk.Label(self.inhalt, text="Text").grid(row=2, column=1, sticky="nw")
+        self.text = tk.Text(self.inhalt, width=72, height=20, font=("Segoe UI", 10), wrap="word", undo=True)
+        self.text.grid(row=2, column=2, sticky="nsew", pady=3)
+        self.inhalt.columnconfigure(1, weight=0)
+        self.inhalt.columnconfigure(2, weight=1)
+        self.inhalt.rowconfigure(2, weight=1)
+        k = ttk.Frame(self.inhalt)
+        k.grid(row=3, column=2, sticky="e", pady=(8, 0))
+        ttk.Button(k, text="Schließen", command=self.destroy).pack(side="right", padx=(6, 0))
+        ttk.Button(k, text="Löschen", command=self._loeschen).pack(side="right", padx=(6, 0))
+        ttk.Button(k, text="Vorlage speichern", style="Akzent.TButton", command=self._speichern).pack(side="right")
+        self._laden()
+
+    def _laden(self, waehle=None):
+        self.vorlagen = list(self.db.briefvorlagen())
+        self.liste.delete(0, "end")
+        for v in self.vorlagen:
+            self.liste.insert("end", v["name"])
+        i = next((n for n, v in enumerate(self.vorlagen) if v["id"] == waehle), 0 if self.vorlagen else None)
+        if i is not None:
+            self.liste.selection_set(i)
+            self._zeigen()
+
+    def _zeigen(self):
+        sel = self.liste.curselection()
+        if not sel:
+            return
+        v = self.vorlagen[sel[0]]
+        self.vid = v["id"]
+        self.name.set(v["name"])
+        self.betreff.set(v["betreff"])
+        self.text.delete("1.0", "end")
+        self.text.insert("1.0", v["text"])
+
+    def _neu(self):
+        self.vid = None
+        self.liste.selection_clear(0, "end")
+        self.name.set("Neue Vorlage")
+        self.betreff.set("")
+        self.text.delete("1.0", "end")
+        self.text.insert("1.0", "Guten Tag {NAME},\n\n\n\nMit freundlichen Grüßen\n\n{INHABER}\n{FIRMA}")
+
+    def _speichern(self):
+        try:
+            vid = self.db.speichere_briefvorlage(dict(name=self.name.get(), betreff=self.betreff.get(),
+                                                      text=self.text.get("1.0", "end").rstrip()), self.vid)
+        except Exception as ex:
+            return fehler(self, ex)
+        self._laden(vid)
+
+    def _loeschen(self):
+        if not self.vid or not messagebox.askyesno("Löschen", f"Vorlage „{self.name.get()}“ löschen?", parent=self):
+            return
+        try:
+            self.db.loesche_briefvorlage(self.vid)
+        except Exception as ex:
+            return fehler(self, ex)
+        self._laden()
+
+
+class VersandartenDialog(Dialog):
+    """3.22: Versandarten mit Preisen pflegen (kommen als Versandposition auf Rechnung und Angebot)."""
+
+    def __init__(self, parent, db):
+        super().__init__(parent, "Versandarten und Preise")
+        self.resizable(True, True)
+        self.db, self.vid = db, None
+        ttk.Label(self.inhalt, text=kern.VERSANDARTEN_STAND + "\nStartwerte = Porto laut Paketdienst – bitte prüfen und nach Bedarf "
+                                    "Verpackung aufschlagen. Bei USt-Pflicht ist der Preis netto.", foreground="#6B7B83",
+                  justify="left").grid(row=0, column=0, columnspan=3, sticky="w", pady=(0, 8))
+        rahmen, self.tv = baum(self.inhalt, [("name", "Versandart", 220, "w"), ("dienst", "Dienst", 70, "center"),
+                                             ("kg", "bis kg", 60, "e"), ("masse", "Maße / Größe", 230, "w"),
+                                             ("preis", "Preis", 80, "e"), ("aktiv", "Angeboten", 80, "center")], 14)
+        rahmen.grid(row=1, column=0, columnspan=3, sticky="nsew")
+        self.inhalt.rowconfigure(1, weight=1)
+        self.tv.bind("<<TreeviewSelect>>", lambda e: self._zeigen())
+        f = ttk.LabelFrame(self.inhalt, text=" Versandart ", padding=8)
+        f.grid(row=2, column=0, columnspan=3, sticky="we", pady=(8, 0))
+        self.v = {k: tk.StringVar() for k in ("name", "dienst", "kg", "masse", "preis")}
+        self.aktiv = tk.BooleanVar(value=True)
+        for i, (k, lab, w) in enumerate([("name", "Name", 30), ("dienst", "Dienst", 10), ("kg", "bis kg", 8), ("masse", "Maße / Größe", 30),
+                                          ("preis", "Preis €", 8)]):
+            ttk.Label(f, text=lab).grid(row=i // 3, column=(i % 3) * 2, sticky="w", padx=(0, 4), pady=2)
+            if k == "dienst":
+                ttk.Combobox(f, textvariable=self.v[k], values=["DHL", "Deutsche Post", "Hermes", "DPD"], width=w, state="readonly").grid(
+                    row=i // 3, column=(i % 3) * 2 + 1, sticky="w", padx=(0, 12))
+            else:
+                ttk.Entry(f, textvariable=self.v[k], width=w).grid(row=i // 3, column=(i % 3) * 2 + 1, sticky="w", padx=(0, 12))
+        ttk.Checkbutton(f, text="in Rechnung und Angebot anbieten", variable=self.aktiv).grid(row=1, column=4, columnspan=2, sticky="w")
+        k = ttk.Frame(self.inhalt)
+        k.grid(row=3, column=0, columnspan=3, sticky="e", pady=(10, 0))
+        ttk.Button(k, text="Schließen", command=self.destroy).pack(side="right", padx=(6, 0))
+        ttk.Button(k, text="Löschen", command=self._loeschen).pack(side="right", padx=(6, 0))
+        ttk.Button(k, text="Neu", command=self._neu).pack(side="right", padx=(6, 0))
+        ttk.Button(k, text="Speichern", style="Akzent.TButton", command=self._speichern).pack(side="right")
+        self._laden()
+
+    def _laden(self, waehle=None):
+        self.liste = {str(v["id"]): v for v in self.db.versandarten(False)}
+        self.tv.delete(*self.tv.get_children())
+        for i, v in self.liste.items():
+            self.tv.insert("", "end", iid=i, values=(v["name"], v["dienst"], zahl_de(v["max_gramm"] / 1000, 1), v["masse"] or "",
+                                                       euro(v["preis"]), "ja" if v["aktiv"] else "nein"))
+        if waehle and str(waehle) in self.liste:
+            self.tv.selection_set(str(waehle))
+
+    def _zeigen(self):
+        sel = self.tv.selection()
+        if not sel:
+            return
+        v = self.liste[sel[0]]
+        self.vid = v["id"]
+        for k_, w in (("name", v["name"]), ("dienst", v["dienst"]), ("kg", zahl_de(v["max_gramm"] / 1000, 1)),
+                      ("masse", v["masse"] or ""), ("preis", zahl_de(v["preis"]))):
+            self.v[k_].set(w)
+        self.aktiv.set(bool(v["aktiv"]))
+
+    def _neu(self):
+        self.vid = None
+        self.tv.selection_remove(*self.tv.selection())
+        for k_ in self.v:
+            self.v[k_].set("")
+        self.v["dienst"].set("DHL")
+        self.aktiv.set(True)
+
+    def _speichern(self):
+        try:
+            vid = self.db.speichere_versandart(dict(name=self.v["name"].get(), dienst=self.v["dienst"].get(),
+                                                    max_gramm=zahl(self.v["kg"].get() or "0") * 1000, masse=self.v["masse"].get(),
+                                                    preis=zahl(self.v["preis"].get() or "0"), aktiv=self.aktiv.get()), self.vid)
+        except Exception as ex:
+            return fehler(self, ex)
+        self.vid = vid
+        self._laden(vid)
+
+    def _loeschen(self):
+        if not self.vid or not messagebox.askyesno("Löschen", f"Versandart „{self.v['name'].get()}“ löschen?\n"
+                                                              "Bestehende Rechnungen bleiben unverändert.", parent=self):
+            return
+        try:
+            self.db.loesche_versandart(self.vid)
+        except Exception as ex:
+            return fehler(self, ex)
+        self._neu()
+        self._laden()
 
 
 class ZahlungsDialog(Dialog):
@@ -715,6 +1959,16 @@ class VersandDialog(Dialog):
             ttk.Label(self.inhalt, text=hinweis, foreground=grau).grid(row=self.zeile, column=0, columnspan=3, sticky="w", pady=(4, 0))
             self.zeile += 1
 
+        # 3.46: Hinweis, wenn noch kein Foto vom fertigen Teil abgelegt ist
+        self.foto_text = tk.StringVar()
+        ff = ttk.Frame(self.inhalt)
+        ff.grid(row=self.zeile, column=0, columnspan=3, sticky="w", pady=(8, 0))
+        self.foto_label = ttk.Label(ff, textvariable=self.foto_text, justify="left")
+        self.foto_label.pack(side="left")
+        self.k_foto = ttk.Button(ff, text="Foto hinzufügen …", command=self._foto_hinzu)
+        self.zeile += 1
+        self._foto_pruefen()
+
         # 2. Paketschein einlesen
         self._ueberschrift("2. Paketschein aufs Versandblatt (optional)")
         ttk.Label(self.inhalt, text="Den gekauften Paketschein (PDF) einlesen – er kommt auf die Etikett-Hälfte des A4-Blatts.\n"
@@ -748,6 +2002,10 @@ class VersandDialog(Dialog):
         k.grid(row=self.zeile + 1, column=0, columnspan=3, sticky="e", pady=(12, 0))
         ttk.Button(k, text="Fertig", command=self.destroy).pack(side="right", padx=(6, 0))
         ttk.Button(k, text="Versandblatt (A4) öffnen", style="Akzent.TButton", command=self._etikett).pack(side="right")
+        self.k_umschlag = ttk.Button(k, text="Briefumschlag (DL) drucken", command=self._umschlag)
+        self.k_umschlag.pack(side="right", padx=(0, 6))
+        if darf:
+            ttk.Button(k, text="Versandbestätigung per E-Mail …", command=self._bestaetigen).pack(side="right", padx=(0, 6))
         self._anzeigen()
 
     def _ueberschrift(self, text):
@@ -761,6 +2019,8 @@ class VersandDialog(Dialog):
     def _anzeigen(self):
         self.dienst.set(self.d["dienst"])
         self.link_knopf.configure(text=self._x()["frankieren_text"] + " ↗")
+        if hasattr(self, "k_umschlag"):
+            self.k_umschlag.state(["!disabled"] if self._x().get("brief") else ["disabled"])
         self.felder["nr"].set(self.d["sendungsnummer"])
         self.k_wahl.pack_forget()
         self.k_weg.pack_forget()
@@ -813,6 +2073,37 @@ class VersandDialog(Dialog):
         self.clipboard_append(self.felder[key].get())
         self.title(f"Kopiert: {self.felder[key].get()}")
 
+    def _foto_pruefen(self):
+        try:
+            liste = self.db.auftragsdateien("rechnung", self.rid)
+        except Exception:
+            self.foto_text.set("")
+            return
+        fotos = sum(1 for x in liste if str(x.get("name", "")).lower().rsplit(".", 1)[-1] in ("jpg", "jpeg", "png", "webp", "gif", "heic"))
+        try:
+            self.k_foto.pack_forget()
+            if fotos:
+                self.foto_text.set(f"✓ {fotos} Foto{'' if fotos == 1 else 's'} vom Auftrag abgelegt.")
+                self.foto_label.configure(foreground="#6B7B83")
+            else:
+                self.foto_text.set("📷 Noch kein Foto vom fertigen Teil – vor dem Verpacken fotografieren\n"
+                                   "(hilft bei Reklamationen und Nachbestellungen).")
+                self.foto_label.configure(foreground="#B45309")
+                if self.darf:
+                    self.k_foto.pack(side="left", padx=(10, 0))
+        except Exception:
+            pass
+
+    def _foto_hinzu(self):
+        pfade = filedialog.askopenfilenames(parent=self, title="Foto vom fertigen Teil wählen",
+                                            filetypes=[("Bilder", "*.jpg *.jpeg *.png *.webp *.heic"), ("Alle Dateien", "*.*")])
+        for p in pfade:
+            try:
+                self.db.auftragsdatei_hochladen("rechnung", self.rid, p)
+            except (OSError, ValueError) as ex:
+                fehler(self, ex)
+        self._foto_pruefen()
+
     def _einlesen(self):
         from pathlib import Path
         start = Path.home() / "Downloads"
@@ -853,11 +2144,369 @@ class VersandDialog(Dialog):
         except Exception as ex:
             fehler(self, str(ex))
 
+    def _bestaetigen(self):
+        nr = self.felder["nr"].get().strip()
+        if nr != (self.d["sendungsnummer"] or ""):
+            if not messagebox.askyesno("Sendungsnummer", "Die eingetragene Sendungsnummer ist noch nicht gespeichert. "
+                                                         "Jetzt speichern und mitschicken?", parent=self):
+                return
+            self._nr_speichern()
+            if nr != (self.d["sendungsnummer"] or ""):
+                return
+        elif not nr and not messagebox.askyesno("Ohne Sendungsnummer", "Es ist keine Sendungsnummer eingetragen. "
+                                                                        "Versandbestätigung trotzdem ohne Nummer senden?", parent=self):
+            return
+        bestaetigung_senden(self, self.db, "Versand", self.rid)
+
+    def _umschlag(self):
+        try:
+            kern.oeffne_datei(self.db.dokument("umschlag", self.rid))
+        except Exception as ex:
+            fehler(self, f"Briefumschlag konnte nicht erstellt werden:\n{ex}")
+
     def _etikett(self):
         try:
             kern.oeffne_datei(self.db.dokument("versand", self.rid))
         except Exception as ex:
             fehler(self, f"Versandblatt konnte nicht erstellt werden:\n{ex}")
+
+
+class AnfrageDialog(Dialog):
+    """3.43: Anfrage von der Website ansehen, daraus ein Angebot machen oder ablehnen."""
+
+    def __init__(self, parent, db, qid, fertig=None):
+        super().__init__(parent, "Anfrage von der Website")
+        self.db, self.qid, self.fertig, self.app = db, qid, fertig, parent
+        try:
+            q = db.anfrage(qid)
+        except Exception as ex:
+            self.destroy()
+            return fehler(parent, ex)
+        if not q:
+            self.destroy()
+            return messagebox.showinfo("Anfrage", "Die Anfrage gibt es nicht mehr.", parent=parent)
+        self.q = q
+        i = self.inhalt
+        ttk.Label(i, text=f"{q['name']} · {q['eingang'][:16].replace('T', ' ')}" + ("" if q["status"] == "Neu" else f" · {q['status']}"),
+                  font=("Segoe UI", 11, "bold")).pack(anchor="w")
+        txt = tk.Text(i, height=7, width=70, wrap="word", font=("Segoe UI", 10))
+        txt.insert("1.0", q["wunsch"] or "")
+        txt.configure(state="disabled")
+        txt.pack(fill="x", pady=6)
+        for k, v in (("E-Mail", q["email"]), ("Menge", q["menge"]), ("Material", q["material"]), ("Lieferung", q["lieferung"]),
+                     ("Link", q["link"]), ("Datei", f"{q['datei_name']} ({(q['datei_groesse'] or 0) / 1048576:.1f} MB)" if q["datei_name"] else "")):
+            if v:
+                z = ttk.Frame(i)
+                z.pack(fill="x")
+                ttk.Label(z, text=k, width=10, foreground="#6B7B83").pack(side="left")
+                e = ttk.Entry(z, width=60)
+                e.insert(0, v)
+                e.configure(state="readonly")
+                e.pack(side="left", fill="x", expand=True)
+        ttk.Label(i, text="„Angebot erstellen“ sucht den Kunden über die E-Mail oder legt ihn an, übernimmt die Beschreibung als Position "
+                          "und hängt die Datei an. Anfragen ohne Auftrag werden nach 6 Monaten gelöscht.", style="Info.TLabel",
+                  wraplength=px(560)).pack(anchor="w", pady=(8, 0))
+        k = ttk.Frame(i)
+        k.pack(fill="x", pady=(10, 0))
+        if q["datei_name"] and hasattr(db, "anfrage_datei"):
+            ttk.Button(k, text="Datei öffnen", command=self.datei).pack(side="left")
+        if q["email"]:
+            ttk.Button(k, text="E-Mail schreiben", command=lambda: webbrowser.open(
+                f"mailto:{q['email']}?subject=" + urllib.parse.quote("Deine Anfrage" + (f" bei {db.einstellungen().get('firma')}" if db.einstellungen().get("firma") else "")))).pack(side="left", padx=6)
+        ttk.Button(k, text="Schließen", command=self.destroy).pack(side="right")
+        if q["status"] == "Neu":
+            ttk.Button(k, text="Angebot erstellen", style="Akzent.TButton", command=self.angebot).pack(side="right", padx=6)
+            ttk.Button(k, text="Erledigt", command=lambda: self.status("Erledigt")).pack(side="right")
+            ttk.Button(k, text="Ablehnen", command=lambda: self.status("Abgelehnt")).pack(side="right", padx=6)
+        elif q["angebot_id"]:
+            ttk.Button(k, text="Zum Angebot", style="Akzent.TButton",
+                       command=lambda: (self.destroy(), parent.beleg_oeffnen("angebot", q["angebot_id"]))).pack(side="right", padx=6)
+        else:
+            ttk.Button(k, text="Wieder öffnen", command=lambda: self.status("Neu")).pack(side="right", padx=6)
+
+    def datei(self):
+        try:
+            p = self.db.anfrage_datei(self.qid, self.q["datei_name"])
+            os.startfile(str(p.parent)) if hasattr(os, "startfile") else None
+        except Exception as ex:
+            fehler(self, ex)
+
+    def status(self, st):
+        if st == "Abgelehnt":       # 3.52: Absage-Mail gleich mit anbieten
+            fertig = self.fertig
+            self.destroy()
+            AbsageDialog(self.app, self.db, "anfrage", self.qid, fertig).zeigen()
+            return
+        try:
+            self.db.anfrage_status(self.qid, st)
+        except Exception as ex:
+            return fehler(self, ex)
+        if self.fertig:
+            self.fertig()
+        self.destroy()
+
+    def angebot(self):
+        try:
+            r = self.db.anfrage_zu_angebot(self.qid)
+        except Exception as ex:
+            return fehler(self, ex)
+        self.destroy()
+        if self.fertig:
+            self.fertig()
+        try:
+            self.app.beleg_oeffnen("angebot", r["angebot_id"])
+        except Exception:
+            pass
+
+
+class DruckerWahlDialog(Dialog):
+    """3.42: Auftrag einem Drucker zuordnen, Reihenfolge ändern."""
+
+    def __init__(self, parent, db, karte, fertig):
+        super().__init__(parent, "Drucker zuordnen")
+        self.db, self.k, self.fertig = db, karte, fertig
+        i = self.inhalt
+        ttk.Label(i, text=f"{'Angebot' if karte['art'] == 'angebot' else 'Rechnung'} {karte['nr']} · {karte['kunde']}"
+                  + (f" · ca. {karte['stunden']:.1f} Std. Druckzeit".replace(".", ",") if karte.get("stunden") else "")).pack(anchor="w")
+        try:
+            namen = [d["name"] for d in self.db.drucker_status() if d.get("name")]
+        except Exception:
+            namen = []
+        if karte.get("drucker") and karte["drucker"] not in namen:
+            namen.append(karte["drucker"])
+        self.wahl = tk.StringVar(value=karte.get("drucker") or (namen[0] if namen else ""))
+        zeile = ttk.Frame(i)
+        zeile.pack(anchor="w", pady=8)
+        ttk.Label(zeile, text="Drucker").pack(side="left")
+        ttk.Combobox(zeile, textvariable=self.wahl, values=namen, state="readonly", width=24).pack(side="left", padx=6)
+        k = ttk.Frame(i)
+        k.pack(fill="x")
+        ttk.Button(k, text="Zuordnen", style="Akzent.TButton", command=self.zuordnen).pack(side="left")
+        if karte.get("drucker"):
+            ttk.Button(k, text="Zuordnung entfernen", command=lambda: self.zuordnen("")).pack(side="left", padx=6)
+            if karte.get("stufe") == "Angenommen":
+                ttk.Button(k, text="▲ früher", command=lambda: self.schieben(-1)).pack(side="left", padx=(12, 4))
+                ttk.Button(k, text="▼ später", command=lambda: self.schieben(1)).pack(side="left")
+        ttk.Button(k, text="Schließen", command=self.destroy).pack(side="right")
+
+    def zuordnen(self, name=None):
+        try:
+            self.db.auftrag_drucker(self.k["art"], self.k["id"], self.wahl.get() if name is None else name)
+        except Exception as ex:
+            return fehler(self, ex)
+        self.fertig()
+        self.destroy()
+
+    def schieben(self, r):
+        try:
+            self.db.auftrag_verschieben(self.k["art"], self.k["id"], r)
+        except Exception as ex:
+            return fehler(self, ex)
+        self.fertig()
+        self.destroy()
+
+
+class WarteschlangeDialog(Dialog):
+    """3.42: Was läuft auf welchem Drucker, was kommt als Nächstes – mit geschätzter Fertigzeit."""
+
+    def __init__(self, parent, db, fertig=None):
+        super().__init__(parent, "Druck-Warteschlange")
+        self.db, self.fertig = db, fertig
+        rahmen, self.tv = baum(self.inhalt, [("drucker", "Drucker", 90, "w"), ("beleg", "Auftrag", 110, "w"), ("kunde", "Kunde", 150, "w"),
+                                             ("inhalt", "Inhalt", 200, "w"), ("dauer", "Druckzeit", 80, "e"), ("fertig", "fertig ca.", 120, "e")], 16)
+        rahmen.pack(fill="both", expand=True)
+        self.tv.bind("<Double-1>", lambda e: self.aendern())
+        self.info = ttk.Label(self.inhalt, text="", style="Info.TLabel", wraplength=px(720))
+        self.info.pack(anchor="w", pady=(6, 0))
+        k = ttk.Frame(self.inhalt)
+        k.pack(fill="x", pady=(8, 0))
+        ttk.Button(k, text="Drucker / Reihenfolge …", command=self.aendern).pack(side="left")
+        ttk.Button(k, text="Aktualisieren", command=self.laden).pack(side="left", padx=6)
+        ttk.Button(k, text="Schließen", command=self.destroy).pack(side="right")
+        self.karten = {}
+        self.laden()
+
+    def laden(self):
+        try:
+            w = self.db.warteschlange()
+        except Exception as ex:
+            return self.info.configure(text=str(ex))
+        self.tv.delete(*self.tv.get_children())
+        self.karten = {}
+        zeit = lambda iso: (dt.datetime.fromisoformat(iso).strftime("%d.%m. %H:%M") if iso else "")
+        for d in w["drucker"]:
+            for k in d["karten"]:
+                self._zeile(d["name"], k, zeit(k.get("fertig")))
+            if not d["karten"]:
+                self.tv.insert("", "end", values=(d["name"], "– nichts geplant –", "", "", "", ""), tags=("grau",))
+        for k in w["ohne"]:
+            self._zeile("(keiner)", k, "", ("grau",))
+        self.info.configure(text="▶ = läuft gerade. Zeiten geschätzt aus der Druckzeit der Positionen. Doppelklick: Drucker und Reihenfolge ändern.")
+
+    def _zeile(self, name, k, fertig, tags=()):
+        iid = f"{k['art']}-{k['id']}"
+        self.karten[iid] = k
+        std = k.get("stunden") or 0
+        self.tv.insert("", "end", iid=iid, tags=tags, values=(name, ("▶ " if k.get("laeuft") else "") + ("A " if k["art"] == "angebot" else "R ") + k["nr"],
+                                                               k["kunde"], k.get("inhalt") or "", f"{int(std)}:{int(round(std * 60)) % 60:02d} h" if std else "–", fertig))
+
+    def aendern(self):
+        sel = self.tv.selection()
+        k = self.karten.get(sel[0]) if sel else None
+        if not k:
+            return messagebox.showinfo("Hinweis", "Bitte zuerst einen Auftrag anklicken.", parent=self)
+
+        def neu():
+            self.laden()
+            if self.fertig:
+                self.fertig()
+        DruckerWahlDialog(self, self.db, k, neu)
+
+
+class AuswertungDialog(Dialog):
+    """3.42: Umsatz je Monat (Diagramm), beste Kunden, Material, Gewinn je Drucker."""
+
+    def __init__(self, parent, db, jahr):
+        super().__init__(parent, f"Auswertung {jahr}")
+        try:
+            a = db.auswertung(jahr)
+        except Exception as ex:
+            self.destroy()
+            return fehler(parent, ex)
+        i = self.inhalt
+        ttk.Label(i, text=f"Umsatz {a['jahr']}: {euro(a['umsatz'])} (netto, ohne Versand) · {a['auftraege']} Aufträge · "
+                          f"Ø {euro(a['schnitt'])} je Auftrag", font=("Segoe UI", 11, "bold")).pack(anchor="w")
+        b, h = px(720), px(170)
+        c = tk.Canvas(i, width=b, height=h + px(24), bg="white", highlightthickness=0)
+        c.pack(anchor="w", pady=8)
+        mx = max([1] + a["monate"] + a["monate_vorjahr"])
+        w = b / 12
+        for m in range(12):
+            for v, x0, x1, farbe in ((a["monate_vorjahr"][m], .12, .46, "#D3DEE2"), (a["monate"][m], .5, .88, TEAL)):
+                hh = v / mx * h
+                c.create_rectangle(m * w + w * x0, h - hh, m * w + w * x1, h, fill=farbe, outline="")
+            c.create_text(m * w + w / 2, h + px(12), text=["Jan", "Feb", "Mär", "Apr", "Mai", "Jun", "Jul", "Aug", "Sep", "Okt", "Nov", "Dez"][m],
+                          fill="#5B6F77")
+        ttk.Label(i, text=f"dunkel = {a['jahr']}, hell = Vorjahr", style="Info.TLabel").pack(anchor="w")
+        tabs = ttk.Frame(i)
+        tabs.pack(fill="both", expand=True, pady=(8, 0))
+        for n, (titel, spalten, zeilen) in enumerate([
+            ("Beste Kunden", [("n", "Kunde", 160, "w"), ("u", "Umsatz", 90, "e"), ("a", "Aufträge", 60, "e")],
+             [(k["name"], euro(k["umsatz"]), k["auftraege"]) for k in a["kunden"]]),
+            ("Meistgenutztes Material", [("n", "Material", 160, "w"), ("g", "Gramm", 80, "e"), ("u", "Umsatz", 90, "e")],
+             [(m["name"], f"{m['gramm']:.0f} g", euro(m["umsatz"])) for m in a["material"]]),
+            ("Gewinn je Drucker", [("n", "Drucker", 110, "w"), ("u", "Umsatz", 80, "e"), ("m", "Material", 70, "e"), ("g", "Gewinn", 80, "e")],
+             [(d["name"], euro(d["umsatz"]), euro(d["material"]), euro(d["gewinn"])) for d in a["drucker"]])]):
+            sp = ttk.Frame(tabs)
+            sp.grid(row=0, column=n, sticky="nsew", padx=(0 if n == 0 else 8, 0))
+            tabs.columnconfigure(n, weight=1)
+            ttk.Label(sp, text=titel, font=("Segoe UI", 10, "bold"), foreground=TEAL).pack(anchor="w")
+            rahmen, tv = baum(sp, spalten, 8)
+            rahmen.pack(fill="both", expand=True)
+            for z in zeilen:
+                tv.insert("", "end", values=z)
+        ttk.Label(i, text="Gewinn = Ware ohne Versand − Materialkosten. Drucker-Zuordnung über die Warteschlange (Aufträge → 🖨 Drucker …).",
+                  style="Info.TLabel").pack(anchor="w", pady=(6, 0))
+        ttk.Button(i, text="Schließen", command=self.destroy).pack(anchor="e", pady=(8, 0))
+
+
+class SicherungEinspielen(Dialog):
+    """3.39: Sicherung aus OneDrive oder einer .db-Datei einspielen (Inhaber, mit Passwort)."""
+
+    def __init__(self, parent, db):
+        super().__init__(parent, "Sicherung einspielen")
+        self.db, self.info = db, None
+        i = self.inhalt
+        ttk.Label(i, text="Ersetzt ALLE aktuellen Daten durch den Stand der Sicherung.\nDer jetzige Stand wird vorher automatisch auf dem Pi gesichert.",
+                  justify="left").grid(row=0, column=0, columnspan=3, sticky="w", pady=(0, 8))
+        ttk.Label(i, text="Aus OneDrive").grid(row=1, column=0, sticky="w", padx=(0, 10))
+        self.wahl = tk.StringVar()
+        self.box = ttk.Combobox(i, textvariable=self.wahl, state="readonly", width=40)
+        self.box.grid(row=1, column=1, sticky="we")
+        ttk.Button(i, text="Prüfen", command=self.od_pruefen).grid(row=1, column=2, padx=(6, 0))
+        ttk.Button(i, text="… oder Datei (.db) auswählen", command=self.datei_pruefen).grid(row=2, column=1, sticky="w", pady=6)
+        self.text = tk.StringVar(value="OneDrive wird gelesen …")
+        ttk.Label(i, textvariable=self.text, justify="left", wraplength=px(460)).grid(row=3, column=0, columnspan=3, sticky="w", pady=6)
+        self.dateien = tk.BooleanVar(value=True)
+        ttk.Checkbutton(i, text="Fehlende Belege und Rechnungs-PDFs aus OneDrive ergänzen", variable=self.dateien).grid(
+            row=4, column=0, columnspan=3, sticky="w")
+        ttk.Label(i, text="Dein Passwort").grid(row=5, column=0, sticky="w", pady=6)
+        self.pw = tk.StringVar()
+        ttk.Entry(i, textvariable=self.pw, show="*", width=30).grid(row=5, column=1, sticky="w")
+        unten = ttk.Frame(i)
+        unten.grid(row=6, column=0, columnspan=3, sticky="e", pady=(8, 0))
+        ttk.Button(unten, text="Abbrechen", command=self.destroy).pack(side="right")
+        self.ok = ttk.Button(unten, text="Jetzt einspielen", command=self.einspielen, state="disabled")
+        self.ok.pack(side="right", padx=6)
+        self.liste = []
+        self.after(100, self.od_laden)
+
+    def _warte(self, an):
+        self.config(cursor="watch" if an else "")
+        self.update_idletasks()
+
+    def od_laden(self):
+        self._warte(True)
+        try:
+            self.liste = self.db.onedrive_sicherungen()
+            self.box.configure(values=[x["name"] for x in self.liste])
+            if self.liste:
+                self.wahl.set(self.liste[0]["name"])
+            self.text.set("Sicherung wählen und „Prüfen“ drücken." if self.liste else "In OneDrive liegt keine Sicherung.")
+        except Exception as ex:
+            self.text.set(f"OneDrive: {ex}")
+        finally:
+            self._warte(False)
+
+    def _zeigen(self, r):
+        self.info = r
+        self.text.set(f"{r['name']}\nStand: {r.get('stand') or 'unbekannt'}\n"
+                      f"{r['rechnungen']} Rechnungen" + (f" (letzte: {r['letzte_rechnung']})" if r.get("letzte_rechnung") else "") +
+                      f"\n{r['angebote']} Angebote, {r['kunden']} Kunden, {r['ausgaben']} Ausgaben\n\n"
+                      "Danach gelten die Benutzer und Passwörter aus der Sicherung.")
+        self.ok.configure(state="normal")
+
+    def _vorbereiten(self, **kw):
+        self.ok.configure(state="disabled")
+        self.text.set("Sicherung wird geladen und geprüft …")
+        self._warte(True)
+        try:
+            self._zeigen(self.db.wh_vorbereiten(**kw))
+        except Exception as ex:
+            self.text.set("")
+            fehler(self, ex)
+        finally:
+            self._warte(False)
+
+    def od_pruefen(self):
+        treffer = [x for x in self.liste if x["name"] == self.wahl.get()]
+        if treffer:
+            self._vorbereiten(quelle="onedrive", datei=treffer[0]["datei"])
+
+    def datei_pruefen(self):
+        pfad = filedialog.askopenfilename(parent=self, title="Sicherung wählen", filetypes=[("Datenbank-Sicherung", "*.db")])
+        if pfad:
+            self._vorbereiten(quelle="datei", pfad=pfad)
+
+    def einspielen(self):
+        if not self.info:
+            return
+        if not self.pw.get():
+            return messagebox.showwarning("Sicherung einspielen", "Bitte dein Passwort eingeben.", parent=self)
+        if not messagebox.askyesno("Sicherung einspielen", f"Alle aktuellen Daten durch den Stand "
+                                   f"„{self.info.get('stand') or self.info['name']}“ ersetzen?", icon="warning", parent=self):
+            return
+        self._warte(True)
+        try:
+            r = self.db.wh_einspielen(self.info["id"], self.pw.get(), self.dateien.get())
+        except Exception as ex:
+            return fehler(self, ex)
+        finally:
+            self._warte(False)
+        messagebox.showinfo("Sicherung einspielen", "Sicherung eingespielt.\n\nDer vorherige Stand liegt auf dem Pi als "
+                            f"{r['vorher']}." + ("\nBelege und PDFs werden im Hintergrund ergänzt." if r.get("dateien") else "") +
+                            "\n\nBitte das Programm jetzt neu starten.", parent=self)
+        self.destroy()
 
 
 class UpdateFortschritt(Dialog):
@@ -924,8 +2573,16 @@ class MaterialWahl(Dialog):
 
 
 class DruckerFenster(tk.Toplevel):
-    """Bis zu 4 Bambu-Lab-Drucker für die Statusanzeige am Pi eintragen (nur Inhaber)."""
+    """Bis zu 4 Drucker für die Statusanzeige eintragen (nur Inhaber): Bambu Lab, Klipper/Moonraker, PrusaLink,
+    OctoPrint, Elegoo SDCP. Gleiche Kennungen wie drucker.TYPEN auf dem Server."""
     ANZAHL = 4
+    TYPEN = [("bambu", "Bambu Lab"), ("moonraker", "Klipper / Moonraker"), ("prusalink", "Prusa (PrusaLink)"),
+             ("octoprint", "OctoPrint"), ("sdcp", "Elegoo (SDCP)")]
+    HILFE = ("Bambu Lab: IP, Seriennummer und LAN-Zugangscode (am Drucker: Einstellungen → Netzwerk/WLAN, Geräteinfo).\n"
+             "Klipper/Moonraker: nur die IP (Port 7125 wird ergänzt, sonst z. B. 192.168.178.70:7126); API-Schlüssel meist leer.\n"
+             "Prusa (PrusaLink): IP, Benutzer „maker“ und das PrusaLink-Passwort (am Drucker: Einstellungen → Netzwerk → PrusaLink).\n"
+             "OctoPrint: IP bzw. octopi.local und ein API-Schlüssel (OctoPrint → Einstellungen → Anwendungsschlüssel).\n"
+             "Elegoo (SDCP, z. B. Centauri Carbon): nur die IP – die Mainboard-ID sucht das Programm selbst.")
 
     def __init__(self, parent, db):
         super().__init__(parent)
@@ -935,33 +2592,57 @@ class DruckerFenster(tk.Toplevel):
         self.resizable(False, False)
         f = ttk.Frame(self, padding=14)
         f.pack(fill="both", expand=True)
-        ttk.Label(f, text="Bis zu 4 Bambu-Lab-Drucker (z. B. P1S, A1). Der Pi liest im Heimnetz nur den Status mit – Bambu Cloud,\n"
-                          "Bambu Studio und Handy funktionieren weiter wie gewohnt. Die Angaben stehen am Drucker unter\n"
-                          "Einstellungen → Netzwerk/WLAN (IP, Zugangscode) bzw. Geräteinfo (Seriennummer).",
-                  style="Info.TLabel", justify="left").grid(row=0, column=0, columnspan=6, sticky="w", pady=(0, 10))
-        for sp, text in enumerate(["", "Name", "IP-Adresse", "Seriennummer", "LAN-Zugangscode", "Verbindung"]):
+        ttk.Label(f, text="Bis zu 4 Drucker im Heimnetz. Das Programm liest nur den Status mit – Hersteller-App, Slicer\n"
+                          "und Cloud funktionieren weiter wie gewohnt.", style="Info.TLabel", justify="left").grid(
+            row=0, column=0, columnspan=8, sticky="w", pady=(0, 10))
+        for sp, text in enumerate(["", "Name", "Hersteller / Anschluss", "IP-Adresse", "Seriennr. / ID", "Benutzer", "Code / Schlüssel", "Verbindung"]):
             ttk.Label(f, text=text, font=("Segoe UI", 9, "bold")).grid(row=1, column=sp, sticky="w", padx=(0, 8))
-        self.felder, self.status = [], []
+        self.felder, self.status, self.eingaben = [], [], []
+        namen = [t[1] for t in self.TYPEN]
         for i in range(self.ANZAHL):
             ttk.Label(f, text=f"{i + 1}.").grid(row=2 + i, column=0, sticky="w", pady=3)
-            v = {k: tk.StringVar() for k in ("name", "ip", "seriennr", "code")}
-            ttk.Entry(f, textvariable=v["name"], width=14).grid(row=2 + i, column=1, padx=(0, 8))
-            ttk.Entry(f, textvariable=v["ip"], width=16).grid(row=2 + i, column=2, padx=(0, 8))
-            ttk.Entry(f, textvariable=v["seriennr"], width=18).grid(row=2 + i, column=3, padx=(0, 8))
-            ttk.Entry(f, textvariable=v["code"], width=14, show="•").grid(row=2 + i, column=4, padx=(0, 8))
+            v = {k: tk.StringVar() for k in ("name", "typ", "ip", "seriennr", "benutzer", "code")}
+            v["typ"].set(namen[0])
+            e = {}
+            e["name"] = ttk.Entry(f, textvariable=v["name"], width=12)
+            e["typ"] = ttk.Combobox(f, textvariable=v["typ"], values=namen, state="readonly", width=19)
+            e["ip"] = ttk.Entry(f, textvariable=v["ip"], width=16)
+            e["seriennr"] = ttk.Entry(f, textvariable=v["seriennr"], width=16)
+            e["benutzer"] = ttk.Entry(f, textvariable=v["benutzer"], width=9)
+            e["code"] = ttk.Entry(f, textvariable=v["code"], width=13, show="•")
+            for sp, k in enumerate(("name", "typ", "ip", "seriennr", "benutzer", "code"), start=1):
+                e[k].grid(row=2 + i, column=sp, padx=(0, 8))
+            e["typ"].bind("<<ComboboxSelected>>", lambda ev, n=i: self._typ_geaendert(n))
             lb = ttk.Label(f, text="", width=30)
-            lb.grid(row=2 + i, column=5, sticky="w")
+            lb.grid(row=2 + i, column=7, sticky="w")
             self.felder.append(v)
+            self.eingaben.append(e)
             self.status.append(lb)
-        ttk.Label(f, text="Zugangscode leer lassen = gespeicherten Code behalten. Den Druckern in der FRITZ!Box am besten eine feste IP geben.",
-                  style="Info.TLabel").grid(row=2 + self.ANZAHL, column=0, columnspan=6, sticky="w", pady=(8, 0))
+        ttk.Label(f, text=self.HILFE, style="Info.TLabel", justify="left").grid(
+            row=2 + self.ANZAHL, column=0, columnspan=8, sticky="w", pady=(10, 0))
+        ttk.Label(f, text="Code leer lassen = gespeicherten Code behalten. Den Druckern im Router am besten eine feste IP geben.",
+                  style="Info.TLabel").grid(row=3 + self.ANZAHL, column=0, columnspan=8, sticky="w", pady=(6, 0))
         k = ttk.Frame(f)
-        k.grid(row=3 + self.ANZAHL, column=0, columnspan=6, sticky="e", pady=(12, 0))
+        k.grid(row=4 + self.ANZAHL, column=0, columnspan=8, sticky="e", pady=(12, 0))
         ttk.Button(k, text="Schließen", command=self.destroy).pack(side="right", padx=(6, 0))
         ttk.Button(k, text="Speichern", style="Akzent.TButton", command=self.speichern).pack(side="right")
         ttk.Button(k, text="Status aktualisieren", command=self.status_laden).pack(side="right", padx=6)
         self.bind("<Escape>", lambda e: self.destroy())
         self.laden()
+
+    def _typ(self, i):
+        name = self.felder[i]["typ"].get()
+        return next((k for k, n in self.TYPEN if n == name), "bambu")
+
+    def _typ_geaendert(self, i):
+        """Felder ein-/ausblenden, die der gewählte Drucker nicht braucht."""
+        typ = self._typ(i)
+        e, v = self.eingaben[i], self.felder[i]
+        e["seriennr"].configure(state="normal" if typ in ("bambu", "sdcp") else "disabled")
+        e["benutzer"].configure(state="normal" if typ == "prusalink" else "disabled")
+        e["code"].configure(state="disabled" if typ == "sdcp" else "normal")
+        if typ == "prusalink" and not v["benutzer"].get():
+            v["benutzer"].set("maker")
 
     def laden(self):
         try:
@@ -970,12 +2651,16 @@ class DruckerFenster(tk.Toplevel):
             self.destroy()
             return fehler(self.master, ex)
         self.liste = liste
+        namen = dict(self.TYPEN)
         for i, v in enumerate(self.felder):
             d = liste[i] if i < len(liste) else {}
             v["name"].set(d.get("name", ""))
+            v["typ"].set(namen.get(d.get("typ") or "bambu", namen["bambu"]))
             v["ip"].set(d.get("ip", ""))
             v["seriennr"].set(d.get("seriennr", ""))
+            v["benutzer"].set(d.get("benutzer", ""))
             v["code"].set("")
+            self._typ_geaendert(i)
         self.status_laden()
 
     def status_laden(self):
@@ -999,7 +2684,11 @@ class DruckerFenster(tk.Toplevel):
             self.status[i].configure(text=text, foreground=farbe)
 
     def speichern(self):
-        neu = [{k: v[k].get().strip() for k in ("name", "ip", "seriennr", "code")} for v in self.felder]
+        neu = []
+        for i, v in enumerate(self.felder):
+            d = {k: v[k].get().strip() for k in ("name", "ip", "seriennr", "benutzer", "code")}
+            d["typ"] = self._typ(i)
+            neu.append(d)
         try:
             self.liste = self.db.drucker_speichern(neu)
         except Exception as ex:
@@ -1008,7 +2697,7 @@ class DruckerFenster(tk.Toplevel):
             v["code"].set("")
         for lb in self.status:
             lb.configure(text="verbinde …", foreground="#6B7B83")
-        self.after(6000, self.status_laden)   # der Pi braucht ein paar Sekunden für die Verbindung
+        self.after(6000, self.status_laden)   # der Server braucht ein paar Sekunden für die Verbindung
 
 
 class BenutzerFenster(tk.Toplevel):
@@ -1027,11 +2716,12 @@ class BenutzerFenster(tk.Toplevel):
         ttk.Button(leiste, text="+ Benutzer anlegen", style="Akzent.TButton", command=lambda: self.bearbeiten(None)).pack(side="left")
         ttk.Button(leiste, text="Bearbeiten", command=lambda: self.bearbeiten(auswahl(self.tv))).pack(side="left", padx=6)
         rahmen, self.tv = baum(f, [("name", "Benutzername", 130, "w"), ("anz", "Anzeigename", 200, "w"),
-                                   ("rolle", "Rolle", 120, "center"), ("status", "Status", 90, "center")], 10)
+                                   ("rolle", "Rolle", 170, "center"), ("status", "Status", 90, "center")], 10)
         rahmen.pack(fill="both", expand=True)
         self.tv.bind("<Double-1>", lambda e: self.bearbeiten(auswahl(self.tv)))
-        ttk.Label(f, text="Inhaber: alles · Mitarbeiter: Rechnungen, Kunden, Material, Ausgaben – keine Einstellungen, Stornos oder "
-                          "Benutzer · Nur ansehen: alles lesen inkl. Übersicht und Protokoll (z. B. Steuerberatung).",
+        ttk.Label(f, text="Die Rolle gibt die Grundrechte vor (Inhaber: alles · Mitarbeiter: Tagesgeschäft · Nur ansehen: lesen, "
+                          "Übersicht, Protokoll). Unter „Bearbeiten“ kannst du jedem Konto außer Inhabern einzelne Rechte geben oder "
+                          "nehmen – auch Inhaber-Rechte.",
                   style="Info.TLabel", wraplength=px(680), justify="left").pack(anchor="w", pady=(8, 0))
         self.laden()
         self.grab_set()
@@ -1041,7 +2731,8 @@ class BenutzerFenster(tk.Toplevel):
         self.tv.delete(*self.tv.get_children())
         for u in self.liste:
             self.tv.insert("", "end", iid=str(u["id"]), tags=() if u["aktiv"] else ("grau",),
-                           values=(u["name"], u["anzeigename"] or "", u["rolle"], "aktiv" if u["aktiv"] else "gesperrt"))
+                           values=(u["name"], u["anzeigename"] or "", u["rolle"] + (" · eigene Rechte" if u.get("individuell") else ""),
+                                   "aktiv" if u["aktiv"] else "gesperrt"))
 
     def bearbeiten(self, bid):
         u = next((x for x in self.liste if x["id"] == bid), None) if bid else None
@@ -1069,12 +2760,77 @@ class BenutzerDialog(Dialog):
             ttk.Checkbutton(self.inhalt, text="Konto aktiv (aus = sofort auf allen Geräten gesperrt)", variable=self.aktiv).grid(
                 row=self.zeile, column=0, columnspan=3, sticky="w", pady=(6, 0))
             self.zeile += 1
+        # 3.23: Einzelrechte
+        try:
+            self.kat = db.rechte_liste()
+        except Exception:
+            self.kat = None
+        self.individuell = bool(u.get("individuell"))
+        self.r_vars = {}
+        if self.kat:
+            rf = ttk.LabelFrame(self.inhalt, text=" Rechte ", padding=8)
+            rf.grid(row=self.zeile, column=0, columnspan=3, sticky="we", pady=(10, 0))
+            self.zeile += 1
+            self.r_info = ttk.Label(rf, text="", foreground="#6B7B83")
+            self.r_info.grid(row=0, column=0, columnspan=2, sticky="w")
+            kn = ttk.Frame(rf)
+            kn.grid(row=1, column=0, columnspan=2, sticky="w", pady=(4, 6))
+            ttk.Button(kn, text="Wie die Rolle", command=self._r_rolle).pack(side="left")
+            ttk.Button(kn, text="Alle", command=lambda: self._r_setzen([r["key"] for r in self.kat["rechte"]])).pack(side="left", padx=4)
+            ttk.Button(kn, text="Keine", command=lambda: self._r_setzen([])).pack(side="left")
+            self.r_boxen = []
+            zeile, spalte, bereich = 2, 0, None
+            for r in self.kat["rechte"]:
+                if r["bereich"] != bereich:
+                    bereich = r["bereich"]
+                    if spalte:
+                        zeile, spalte = zeile + 1, 0
+                    ttk.Label(rf, text=bereich, font=("Segoe UI", 9, "bold")).grid(row=zeile, column=0, columnspan=2, sticky="w", pady=(6, 0))
+                    zeile += 1
+                v = tk.BooleanVar()
+                cb = ttk.Checkbutton(rf, text=r["text"], variable=v, command=self._r_geaendert)
+                cb.grid(row=zeile, column=spalte, sticky="w", padx=(0, 16))
+                self.r_vars[r["key"]] = v
+                self.r_boxen.append(cb)
+                spalte = 1 - spalte
+                if spalte == 0:
+                    zeile += 1
+            self.rechte = list(u.get("rechte") or [])
+            self.felder["rolle"].trace_add("write", lambda *a: self._r_zeigen())
+            self._r_zeigen()
         self.knoepfe()
+
+    def _r_zeigen(self):
+        rolle = self.felder["rolle"].get()
+        inh = rolle == "Inhaber"
+        aktiv = [r["key"] for r in self.kat["rechte"]] if inh else (self.rechte if self.individuell else self.kat["rollen"].get(rolle, []))
+        for k, v in self.r_vars.items():
+            v.set(k in aktiv)
+        for cb in self.r_boxen:
+            cb.state(["disabled"] if inh else ["!disabled"])
+        self.r_info.configure(text="Inhaber haben immer alle Rechte." if inh else
+                              "Eigene Rechte für diese Person (abweichend von der Rolle)." if self.individuell else
+                              f"Rechte wie die Rolle „{rolle}“. Ein Häkchen ändern = eigene Rechte für diese Person.")
+
+    def _r_geaendert(self):
+        self.individuell = True
+        self.rechte = [k for k, v in self.r_vars.items() if v.get()]
+        self._r_zeigen()
+
+    def _r_setzen(self, liste):
+        self.individuell, self.rechte = True, list(liste)
+        self._r_zeigen()
+
+    def _r_rolle(self):
+        self.individuell, self.rechte = False, []
+        self._r_zeigen()
 
     def pruefe(self):
         w = self.werte()
         d = dict(name=w["name"], anzeigename=w["anzeigename"], rolle=w["rolle"], passwort=self.felder["passwort"].get(),
                  aktiv=self.aktiv.get(), telefon=w["telefon"], email=w["email"])
+        if self.kat:
+            d["rechte"] = self.rechte if self.individuell else None
         return self.db.benutzer_speichern(d, self.u["id"] if self.u else None)
 
 
@@ -1147,6 +2903,23 @@ class RechnungsDialog(tk.Toplevel):
                                        ("preis", "Einzelpreis", 95, "e"), ("gesamt", "Gesamt", 95, "e")], 8 if details else 12)
         rahmen.pack(fill="both", expand=True)
         self.tv.bind("<Double-1>", lambda e: self.pos_bearbeiten())
+        # 3.22: Versandart → Versandposition, Vorschlag nach Gewicht
+        vz = ttk.Frame(mitte)
+        vz.pack(fill="x", pady=(6, 0))
+        ttk.Label(vz, text="Versand:").pack(side="left", padx=(0, 6))
+        try:
+            self.versandarten = list(db.versandarten(False))
+        except Exception:
+            self.versandarten = []
+        self.v_ohne = "– keine Versandposition (Abholung) –"
+        self.v_namen = {f"{v['name']} · {euro(v['preis'])}": v for v in self.versandarten if v["aktiv"]}
+        self.v_var = tk.StringVar(value=self.v_ohne)
+        self.v_cb = ttk.Combobox(vz, textvariable=self.v_var, values=[self.v_ohne] + list(self.v_namen), width=42, state="readonly")
+        self.v_cb.pack(side="left")
+        self.v_cb.bind("<<ComboboxSelected>>", lambda e: self._versand_setzen(self.v_namen.get(self.v_var.get())))
+        self.v_tipp = ttk.Label(vz, text="", foreground="#6B7B83")
+        self.v_tipp.pack(side="left", padx=(10, 6))
+        self.v_btn = ttk.Button(vz, text="Vorschlag übernehmen", command=lambda: self._versand_setzen(self._versand_vorschlag()[0]))
         self.summe = ttk.Label(mitte, text="", font=("Segoe UI", 11, "bold"), foreground=TEAL)
         self.summe.pack(anchor="e", pady=(6, 0))
 
@@ -1155,12 +2928,52 @@ class RechnungsDialog(tk.Toplevel):
         self.notiz.pack(fill="x")
         if r and r["notiz"]:
             self.notiz.insert("1.0", r["notiz"])
+        self.widerruf = None
+        if ang:
+            # 3.26: Widerrufshinweis auf dem Angebot (bei „Nur Konstruktion“ und „Fertige Artikel“ mit Belehrung)
+            try:
+                wa = db.widerruf_arten()
+            except Exception:
+                wa = None
+            if wa:
+                self._w_arten = wa["arten"]
+                wz = ttk.Frame(mitte)
+                wz.pack(fill="x", pady=(6, 0))
+                ttk.Label(wz, text="Widerrufshinweis:").pack(side="left")
+                start = (r["widerruf"] if r and "widerruf" in r.keys() and r["widerruf"] else wa["standard"])
+                self.widerruf = tk.StringVar(value=self._w_arten.get(start, self._w_arten[wa["standard"]]))
+                self.w_cb = ttk.Combobox(wz, textvariable=self.widerruf, values=list(self._w_arten.values()),
+                                         state="disabled" if self.nur_lesen else "readonly", width=80)
+                self.w_cb.pack(side="left", padx=(8, 0), fill="x", expand=True)
+        # 3.29: Hinweise zum Material auf dem Beleg
+        self.mat_hinweis = tk.BooleanVar(value=not (r and "materialhinweis" in r.keys() and r["materialhinweis"] == 0))
+        ttk.Checkbutton(mitte, text="Hinweise zum Material auf den Beleg (nur zu den verwendeten Materialien + allgemeiner Satz)",
+                        variable=self.mat_hinweis, state="disabled" if self.nur_lesen else "normal").pack(anchor="w", pady=(6, 0))
+        # 3.31: Mindestpreis je Beleg an-/abwählbar
+        self.mindest_an = tk.BooleanVar(value=not (r and "mindestpreis" in r.keys() and r["mindestpreis"] == 0))
+        if zahl(self.db.einstellungen().get("mindestpreis") or "0") > 0:
+            ttk.Checkbutton(mitte, text="Mindestpreis anwenden (ohne Häkchen kein Aufschlag „Mindestauftragswert“, z. B. bei Selbstkosten-Druck)",
+                            variable=self.mindest_an, command=self.aktualisieren,
+                            state="disabled" if self.nur_lesen else "normal").pack(anchor="w")
+        # 3.42: Nachlass (Prozent oder Euro)
+        self.rabatt = tk.StringVar(value=(r["rabatt"] if r and "rabatt" in r.keys() and r["rabatt"] else ""))
+        rb = ttk.Frame(mitte)
+        rb.pack(anchor="w", pady=(4, 0))
+        ttk.Label(rb, text="Nachlass:").pack(side="left")
+        ttk.Entry(rb, textvariable=self.rabatt, width=10, state="disabled" if self.nur_lesen else "normal").pack(side="left", padx=(6, 6))
+        ttk.Label(rb, text="z. B. 10 % oder 5,00 – wird beim Speichern als Position „Nachlass“ von der Ware (ohne Versand) abgezogen",
+                  style="Info.TLabel").pack(side="left")
 
         if details:
             self._details_bauen()
 
         unten = ttk.Frame(self, padding=(14, 4, 14, 12))
-        unten.pack(fill="x")
+        # 3.44: Knopfleiste immer sichtbar – sie bekommt zuerst Platz, die Positionsliste schrumpft
+        unten.pack(fill="x", side="bottom", before=mitte)
+        if getattr(self, "_details_rahmen", None) is not None:
+            self._details_rahmen.pack_forget()
+            self._details_rahmen.pack(fill="both", expand=False, side="bottom", before=mitte)
+        self._unter_liste_fest(mitte, rahmen)
         if r and not ang:
             wer = " · ".join(x for x in [r["erstellt_von"] and f"Angelegt von {r['erstellt_von']}",
                                           r["versendet_von"] and f"versendet von {r['versendet_von']}"] if x)
@@ -1175,6 +2988,13 @@ class RechnungsDialog(tk.Toplevel):
                 text = "Nur ansehen – keine Änderungen möglich."
             ttk.Label(unten, text=text, foreground="#B00020").pack(side="left")
         ttk.Button(unten, text="Schließen" if self.nur_lesen else "Abbrechen", command=self.destroy).pack(side="right", padx=(6, 0))
+        if rid:     # 3.27
+            ttk.Button(unten, text="Dateien …", command=lambda: DateienDialog(self, db, art, rid)).pack(side="right", padx=(0, 6))
+            if hasattr(db, "arbeitszeiten"):
+                ttk.Button(unten, text="Arbeitszeit …", command=lambda: ArbeitszeitDialog(self, db, art, rid)).pack(side="right", padx=(0, 6))
+            if r["status"] != "Entwurf" and db.kann("angebote"):
+                ttk.Button(unten, text="Nachbestellen" if not ang else "Als neues Angebot",
+                           command=self._nachbestellen).pack(side="right", padx=(0, 6))
         if not self.nur_lesen:
             ttk.Button(unten, text="Speichern", style="Akzent.TButton", command=self.speichern).pack(side="right")
             ttk.Button(unten, text="Speichern + PDF ansehen", command=lambda: self.speichern(pdf=True)).pack(side="right", padx=(0, 6))
@@ -1184,8 +3004,10 @@ class RechnungsDialog(tk.Toplevel):
             for p in (db.angebot_positionen(rid) if ang else db.positionen(rid)):
                 self.pos.append(dict(beschreibung=p["beschreibung"], material_id=p["material_id"], gramm=p["gramm"],
                                      stunden=p["stunden"], menge=p["menge"], preis_manuell=p["preis_manuell"],
-                                     lizenz=p["lizenz"] if "lizenz" in p.keys() else None, _preis=p["preis"]))
+                                     lizenz=p["lizenz"] if "lizenz" in p.keys() else None, _preis=p["preis"],
+                                     lager_id=p["lager_id"] if "lager_id" in p.keys() else None))
         if self.nur_lesen:
+            self.v_cb.configure(state="disabled")
             for b in self.knoepfe + [self.btn_neukunde]:
                 b.state(["disabled"])
             kb.configure(state="disabled")
@@ -1194,12 +3016,40 @@ class RechnungsDialog(tk.Toplevel):
             self.e_ldatum.configure(state="readonly")
         self.aktualisieren()
         self.bind("<Escape>", lambda e: self.destroy())
+        self._groesse_anpassen()
         self.grab_set()
 
     # ---------- Zahlungen, Mahnungen, Storno (nur verschickte Rechnungen) ----------
+    def _unter_liste_fest(self, mitte, rahmen):
+        """3.44: Alles unter der Positionsliste (Versand, Summe, Zusatztext, Häkchen, Nachlass) bekommt vor der Liste Platz."""
+        try:
+            kinder = list(mitte.pack_slaves())
+        except Exception:
+            return
+        if rahmen not in kinder:
+            return
+        for w in reversed(kinder[kinder.index(rahmen) + 1:]):
+            info = {k: v for k, v in w.pack_info().items() if k != "in"}
+            info["side"] = "bottom"
+            w.pack_forget()
+            w.pack(before=rahmen, **info)
+
+    def _groesse_anpassen(self):
+        """3.44: Fenster so hoch machen, wie der Inhalt braucht (höchstens Bildschirm), damit nichts abgeschnitten ist."""
+        try:
+            self.update_idletasks()
+            sh, sw = self.winfo_screenheight(), self.winfo_screenwidth()
+            h = min(max(self.winfo_reqheight() + px(30), self.winfo_height()), sh - px(90))
+            b = min(max(self.winfo_reqwidth(), self.winfo_width()), sw - 40)
+            y = max(0, min(self.winfo_y(), sh - h - px(60)))
+            x = max(0, min(self.winfo_x(), sw - b - 20))
+            self.geometry(f"{b}x{h}+{x}+{y}")
+        except Exception:
+            pass
+
     def _details_bauen(self):
         r = self.r
-        unten = ttk.Frame(self, padding=(14, 0, 14, 0))
+        unten = self._details_rahmen = ttk.Frame(self, padding=(14, 0, 14, 0))
         unten.pack(fill="both", expand=False)
         links = ttk.LabelFrame(unten, text=" Zahlungen ", padding=8)
         links.pack(side="left", fill="both", expand=True, padx=(0, 8))
@@ -1228,6 +3078,10 @@ class RechnungsDialog(tk.Toplevel):
             ttk.Button(lz, text="Erstattung erfassen …", command=lambda: self._zahlung(True)).pack(side="left")
         if self.db.kann("zahlung_loeschen"):
             ttk.Button(lz, text="Zahlung löschen", command=self._zahlung_loeschen).pack(side="left", padx=6)
+        if r["status"] != "Storniert" and self.db.zahlungen(r["id"]):
+            ttk.Button(lz, text="Bestätigung senden", command=self._zahlung_bestaetigen).pack(side="left", padx=(0 if self.db.kann("zahlung_loeschen") else 6, 0))
+        if any(z["art"] == "Bar" and z["betrag"] > 0 for z in self.db.zahlungen(r["id"])):
+            ttk.Button(lz, text="Quittung …", command=self._quittung).pack(side="left", padx=(6, 0))
 
         if r["status"] == "Storniert":
             ttk.Label(rechts, text=f"Storniert am {datum_de(r['storno_am'])}" + (f" von {r['storno_von']}" if r["storno_von"] else "")
@@ -1265,10 +3119,28 @@ class RechnungsDialog(tk.Toplevel):
 
     def _zahlung(self, erstattung):
         try:
-            if ZahlungsDialog(self, self.db, self.r, erstattung).zeigen():
+            zid = ZahlungsDialog(self, self.db, self.r, erstattung).zeigen()
+            if zid:
+                if not erstattung:
+                    zahlung_bestaetigen_fragen(self, self.db, self.r["id"], zid)
                 self._neu_oeffnen()
         except Exception as ex:
             fehler(self, ex)
+
+    def _zahlung_bestaetigen(self):
+        kinder = self.z_tv.get_children()
+        zid = auswahl(self.z_tv) or (kinder[-1] if len(kinder) == 1 else None)
+        if zid is None:
+            return messagebox.showinfo("Zahlung wählen", "Bitte zuerst die Zahlung in der Liste anklicken.", parent=self)
+        bestaetigung_senden(self, self.db, "Zahlung", int(zid), self.r["id"])
+
+    def _quittung(self):
+        """3.54: Quittung der gewählten Barzahlung (oder der einzigen) drucken."""
+        bar = [z for z in self.db.zahlungen(self.r["id"]) if z["art"] == "Bar" and z["betrag"] > 0]
+        zid = auswahl(self.z_tv) or (bar[0]["id"] if len(bar) == 1 else None)
+        if zid is None or not any(z["id"] == int(zid) for z in bar):
+            return messagebox.showinfo("Barzahlung wählen", "Bitte zuerst die Barzahlung in der Liste anklicken.", parent=self)
+        quittung_oeffnen(self, self.db, int(zid))
 
     def _zahlung_loeschen(self):
         zid = auswahl(self.z_tv)
@@ -1320,7 +3192,51 @@ class RechnungsDialog(tk.Toplevel):
             return p["preis_manuell"]
         return self.db.kalkuliere(p.get("material_id"), p.get("gramm") or 0, p.get("stunden") or 0)
 
+    def _versand_vorschlag(self):
+        g = sum((p.get("gramm") or 0) * (p.get("menge") or 1) for p in self.pos
+                if not p["beschreibung"].startswith(kern.VERSAND_PRAEFIX))
+        if not g:
+            return None, 0
+        e = self.db.einstellungen()
+        gesamt = g + zahl(e.get("verpackung_gramm") or "150", 150)
+        passend = [v for v in self.versandarten if v["aktiv"] and v["max_gramm"] >= gesamt]
+        v = next((v for v in passend if v["dienst"] == (e.get("versand_dienst") or "DHL")), passend[0] if passend else None)
+        return v, gesamt
+
+    def _versand_setzen(self, v):
+        i = next((n for n, p in enumerate(self.pos) if p["beschreibung"].startswith(kern.VERSAND_PRAEFIX)), None)
+        if v is None:
+            if i is not None:
+                del self.pos[i]
+        else:
+            pos = dict(beschreibung=kern.VERSAND_PRAEFIX + v["name"], material_id=None, gramm=0, stunden=0, menge=1,
+                       preis_manuell=v["preis"], lizenz=None)
+            if i is None:
+                self.pos.append(pos)
+            else:
+                self.pos[i] = pos
+        self.aktualisieren()
+
+    def _versand_anzeigen(self):
+        if not hasattr(self, "v_cb"):
+            return
+        akt = next((p["beschreibung"][len(kern.VERSAND_PRAEFIX):] for p in self.pos
+                    if p["beschreibung"].startswith(kern.VERSAND_PRAEFIX)), None)
+        anzeige = next((k for k, v in self.v_namen.items() if v["name"] == akt), akt) if akt else self.v_ohne
+        self.v_var.set(anzeige)
+        v, g = self._versand_vorschlag() if not self.nur_lesen else (None, 0)
+        if v and v["name"] != akt:
+            brief = next((b for b in self.versandarten if b["aktiv"] and b["dienst"] == "Deutsche Post" and b["max_gramm"] >= g
+                          and b["name"] != v["name"]), None)
+            self.v_tipp.configure(text=f"Vorschlag nach Gewicht ({zahl_de(g, 0)} g inkl. Verpackung): {v['name']}"
+                                       + (f" – flach (max. 3 cm)? auch als {brief['name']}" if brief else ""))
+            self.v_btn.pack(side="left")
+        else:
+            self.v_tipp.configure(text="")
+            self.v_btn.pack_forget()
+
     def aktualisieren(self, markieren=None):
+        self._versand_anzeigen()
         self.tv.delete(*self.tv.get_children())
         netto = 0.0
         for i, p in enumerate(self.pos):
@@ -1345,6 +3261,14 @@ class RechnungsDialog(tk.Toplevel):
         else:
             ust = round(netto * satz / 100, 2)
             self.summe.configure(text=f"Netto {euro(netto)}  +  USt {zahl_de(satz, 0)} % {euro(ust)}  =  {euro(netto + ust)}")
+        # 3.30: Hinweis auf den Mindestpreis (die Position setzt der Server beim Speichern)
+        mp = zahl(e.get("mindestpreis") or "0") if not self.nur_lesen and getattr(self, "mindest_an", None) is not None \
+            and self.mindest_an.get() else 0
+        ware = [p for p in self.pos if not str(p.get("beschreibung") or "").startswith(("Versand: ", "Mindestauftragswert"))]
+        wsum = round(sum(round(self.preis(p) * p["menge"], 2) for p in ware), 2)
+        if mp > 0 and ware and 0 < wsum < mp - 0.004:
+            self.summe.configure(text=self.summe.cget("text") + f"\nUnter dem Mindestpreis {euro(mp)}: beim Speichern kommt "
+                                                                f"„Mindestauftragswert“ mit {euro(mp - wsum)} dazu.")
 
     def neuer_kunde(self):
         d = KundenDialog(self, self.db).zeigen()
@@ -1361,7 +3285,7 @@ class RechnungsDialog(tk.Toplevel):
     def pos_neu(self):
         d = PositionsDialog(self, self.db).zeigen()
         if d:
-            self.pos.append(d)
+            self.pos.extend(d if isinstance(d, list) else [d])
             self.aktualisieren(len(self.pos) - 1)
 
     def pos_bearbeiten(self):
@@ -1393,11 +3317,27 @@ class RechnungsDialog(tk.Toplevel):
             self.pos[i], self.pos[j] = self.pos[j], self.pos[i]
             self.aktualisieren(j)
 
+    def _nachbestellen(self):
+        try:
+            nid = self.db.als_angebot_kopieren(self.art, self.rid)
+        except ValueError as ex:
+            return fehler(self, ex)
+        messagebox.showinfo("Nachbestellen", f"Neues Angebot {self.db.angebot(nid)['nr']} angelegt – Preise aus Material und "
+                                             "Druckzeit sind neu berechnet. Es öffnet sich jetzt.", parent=self)
+        app = self.app
+        self.destroy()
+        app.after(50, lambda: app.beleg_oeffnen("angebot", nid))
+
     def speichern(self, pdf=False):
         try:
             kopf = dict(nr=self.nr.get().strip(), datum=datum_iso(self.datum.get()),
                         kunde_id=self.kunden.get(self.kunde.get()), notiz=self.notiz.get("1.0", "end").strip())
             kopf["gueltig_bis" if self.art == "angebot" else "leistungsdatum"] = datum_iso(self.ldatum.get())
+            if self.widerruf is not None:
+                kopf["widerruf"] = next((k for k, v in self._w_arten.items() if v == self.widerruf.get()), None)
+            kopf["materialhinweis"] = 1 if self.mat_hinweis.get() else 0
+            kopf["mindestpreis"] = 1 if self.mindest_an.get() else 0
+            kopf["rabatt"] = self.rabatt.get().strip()
             if not kopf["datum"]:
                 raise ValueError("Bitte ein Datum eingeben.")
             if not kopf["nr"]:
@@ -1419,6 +3359,9 @@ class RechnungsDialog(tk.Toplevel):
 # Hauptfenster
 # ==========================================================================
 class App(tk.Tk):
+    def _kein_grab(self):
+        return _grab_frei(self)
+
     def __init__(self):
         super().__init__()
         global FAKTOR
@@ -1427,6 +3370,7 @@ class App(tk.Tk):
         except Exception:
             FAKTOR = 1.0
         self.title(f"3D-Druck-Verwaltung {VERSION}")
+        self.bind_class("Toplevel", "<Map>", fenster_einpassen, add="+")    # 3.44: kein Fenster abgeschnitten
         sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
         self.minsize(min(px(960), sw - 40), min(px(560), sh - 80))
         if px(1180) > sw * 0.92 or px(700) > sh * 0.85:
@@ -1585,7 +3529,7 @@ class App(tk.Tk):
         # Änderungen vom iPad übernehmen – nur wenn gerade kein Fenster offen ist und sich auf dem Server etwas getan hat.
         # Dafür reicht EINE kleine Anfrage („stand“); alles neu geladen wird nur bei einer Änderung.
         try:
-            if self.grab_current() is None and not any(isinstance(w, tk.Toplevel) for w in self.winfo_children()):
+            if self._kein_grab() and not any(isinstance(w, tk.Toplevel) for w in self.winfo_children()):
                 try:
                     stand = self.db.stand()
                 except (ValueError, AttributeError):
@@ -1611,23 +3555,34 @@ class App(tk.Tk):
 
     def _tabs_bauen(self):
         self._tab_start()
+        self._tab_tafel()
         self._tab_rechnungen()
         self._tab_angebote()
         self._tab_kunden()
         self._tab_material()
+        self._tab_lager()
         self._tab_ausgaben()
-        self._tab_uebersicht()
+        if self.kann("ausgaben") or self.kann("uebersicht"):
+            self._tab_fahrten()
+        self._tab_briefe()
+        if self.kann("uebersicht"):
+            self._tab_uebersicht()
         if self.kann("protokoll"):
             self._tab_protokoll()
         self._tab_einstellungen()
 
-    KNOPF_RECHTE = {"+ Neue Rechnung": "schreiben", "✉ Per Outlook senden": "schreiben", "Zahlung erfassen …": "schreiben",
-                    "Mahnen …": "schreiben", "Stornieren …": "storno", "Löschen": "schreiben", "+ Neuer Kunde": "schreiben",
-                    "+ Neues Material": "schreiben", "Spulen gekauft …": "schreiben", "Verbrauch buchen …": "schreiben",
-                    "Inventur …": "schreiben", "+ Ausgabe erfassen": "schreiben", "Beleg hinzufügen …": "schreiben",
-                    "+ Neues Angebot": "schreiben", "✉ Angebot senden": "schreiben", "→ In Rechnung übernehmen": "schreiben",
-                    "Abgelehnt": "schreiben", "Angebot löschen": "schreiben", "Datenauskunft (PDF)": "auskunft",
-                    "Kundendaten löschen …": "anonymisieren"}
+    KNOPF_RECHTE = {"+ Neue Rechnung": "rechnungen", "✉ Per Outlook senden": "rechnungen", "Zahlung erfassen …": "zahlungen", "Kontoauszug …": "zahlungen",
+                    "Mahnen …": "mahnungen", "Stornieren …": "stornieren", "Löschen": "schreiben", "+ Neuer Kunde": "kunden",
+                    "+ Neues Material": "material", "Spulen gekauft …": "material", "Verbrauch buchen …": "material",
+                    "Inventur …": "material", "+ Ausgabe erfassen": "ausgaben", "Beleg hinzufügen …": "ausgaben",
+                    "+ Neues Angebot": "angebote", "✉ Angebot senden": "angebote", "→ In Rechnung übernehmen": "angebote",
+                    "Abgelehnt": "angebote", "Angebot löschen": "angebote", "Datenauskunft (PDF)": "datenschutz",
+                    "Kundendaten löschen …": "datenschutz", "+ Neuer Brief": "briefe", "✉ Brief senden": "briefe",
+                    "Vorlagen …": "briefe", "Brief löschen": "briefe", "Als versendet markieren": "briefe",
+                    "Versand …": "versand", "Für DHL-Adressbuch …": "kunden_export",
+                    "+ Neuer Artikel": "material", "Gedruckt …": "material", "Lager-Inventur …": "material", "Artikel löschen": "material",
+                    "+ Fahrt eintragen": "ausgaben", "Fahrt bearbeiten": "ausgaben", "Fahrt löschen": "ausgaben", "Feste Ziele …": "ausgaben",
+                    "Paketabgabe-Vorschläge …": "ausgaben"}
 
     def leiste(self, parent, knoepfe):
         f = ttk.Frame(parent)
@@ -1772,6 +3727,14 @@ class App(tk.Tk):
         hiso = heute.isoformat()
         tage = lambda iso: (heute - dt.date.fromisoformat(iso[:10])).days
         a = []
+        try:                                       # 3.43: neue Anfragen von der Website
+            anfragen = self.db.anfragen("Neu") if hasattr(self.db, "anfragen") else []
+        except Exception:
+            anfragen = []
+        for q in anfragen:
+            a.append(("✉", "acc", f"Neue Anfrage von {q['name']}",
+                      (q["wunsch"] or "")[:90] + (" · 📎 Datei" if q["datei_name"] else ""), "Ansehen",
+                      lambda qid=q["id"]: AnfrageDialog(self, self.db, qid, self.alles_laden)))
         ueber = sorted([r for r in rechnungen if r["status"] == "Versendet" and r["faellig"] < hiso], key=lambda r: r["faellig"])
         for r in ueber:
             n, stufe = tage(r["faellig"]), r.get("mahnstufe") or 0
@@ -1803,8 +3766,29 @@ class App(tk.Tk):
                 a.append(("◎", "fil", f"{m['bezeichnung']} wird knapp",
                           f"noch {zahl_de(max(rest, 0), 0)} g · Mindestbestand {zahl_de(m['mindestbestand'], 0)} g", "Nachkaufen",
                           lambda m=m: self._s_kauf(m)))
+        try:     # 3.27: Wartung und Lager
+            for d in self.db.wartung_uebersicht()["drucker"]:
+                for w in d["aufgaben"]:
+                    if w["faellig"]:
+                        a.append(("⚙", "warn", f"Wartung fällig: {w['aufgabe']}", f"{d['drucker']} · {zahl_de(w['seit_stunden'], 0)} Druckstunden"
+                                  + (f" · {w['seit_tagen']} Tage" if w["intervall_tage"] and w["seit_tagen"] is not None else ""),
+                                  "Ansehen", lambda: WartungFenster(self, self.db)))
+            for x in self.db.lagerartikel(False):
+                if x["mindestbestand"] > 0 and x["bestand"] < x["mindestbestand"]:
+                    a.append(("▣", "fil", f"Lager: {x['bezeichnung']} wird knapp",
+                              f"noch {zahl_de(x['bestand'], 0)} Stück · Mindestbestand {zahl_de(x['mindestbestand'], 0)}", "Nachdrucken",
+                              lambda x=x: self.l_zugang(x["id"])))
+        except Exception:
+            pass
+        try:     # 3.28: Paketabgaben ohne Fahrt
+            for v in (self.db.fahrt_vorschlaege() if self.kann("ausgaben") else []):
+                a.append(("→", "acc", f"Fahrt zur Paketabgabe am {datum_de(v['datum'])} eintragen?",
+                          f"{len(v['pakete'])} Paket(e) ({', '.join(v['dienste'])}) · Rechnung {', '.join(v['pakete'])}", "Eintragen",
+                          lambda v=v: self.f_vorschlag(v)))
+        except Exception:
+            pass
         for x in ausgaben:
-            if not x["beleg_datei"]:
+            if not x["beleg_datei"] and not ("quelle" in x.keys() and x["quelle"]):
                 a.append(("€", "warn", f"Beleg fehlt: {x['lieferant']}", f"{datum_de(x['datum'])} · {euro(x['betrag'])} · {x['kategorie']}",
                           "Beleg anhängen", lambda aid=x["id"]: self._s_ausgabe(aid)))
         return a
@@ -1920,7 +3904,7 @@ class App(tk.Tk):
             if self.kann("einstellungen") and isinstance(self.db, fernzugriff.RemoteDB):
                 ttk.Button(leer, text="Drucker einrichten …", command=lambda: DruckerFenster(self, self.db)).pack(pady=(8, 0))
             return
-        for d in liste:
+        for nr, d in enumerate(liste):
             laeuft = d.get("status") in ("RUNNING", "PREPARE", "PAUSE", "SLICING")
             fertig = d.get("status") == "FINISH"
             stoer = bool(d.get("fehlercodes")) or d.get("status") == "FAILED"
@@ -1941,6 +3925,9 @@ class App(tk.Tk):
             else:
                 text, bg, fg = d.get("status_text") or "bereit", ST["acc_soft"], ST["acc"]
             tk.Label(kopf, text=f" {text} ", bg=bg, fg=fg, font=("Segoe UI Semibold", 9), padx=6, pady=1).pack(side="right")
+            if d.get("auftrag"):
+                tk.Label(k, text=f"für {d['auftrag']}", bg=ST["karte"], fg=ST["acc"], font=("Segoe UI Semibold", 9),
+                         anchor="w").pack(anchor="w", pady=(2, 0))
             if not d.get("verbunden"):
                 tk.Label(k, text=d.get("fehler") or "Drucker aus oder nicht im WLAN.", bg=ST["karte"], fg=ST["muted"],
                          font=("Segoe UI", 9), anchor="w", wraplength=px(380), justify="left").pack(anchor="w", pady=(6, 0))
@@ -1957,16 +3944,41 @@ class App(tk.Tk):
                 rest = d.get("rest_min")
                 rest_text = "" if rest is None else "gleich fertig" if rest < 1 else \
                     "noch " + (f"{rest // 60} h {rest % 60:02d} min" if rest >= 60 else f"{rest} min")
+                if d.get("fertig_um"):
+                    rest_text += f" · fertig um {d['fertig_um']}"
                 teile = [f"{round(pz)} %", rest_text] + ([f"Schicht {d.get('schicht')}/{d.get('schichten')}"] if d.get("schichten") else [])
                 tk.Label(k, text="   ·   ".join(x for x in teile if x), bg=ST["karte"], fg=ST["fg"], font=("Segoe UI", 9),
                          anchor="w").pack(anchor="w")
+                if d.get("phase"):
+                    tk.Label(k, text=d["phase"], bg=ST["karte"], fg=ST["warn"], font=("Segoe UI Semibold", 9), anchor="w").pack(anchor="w")
             if d.get("datei") and (laeuft or fertig):
                 tk.Label(k, text=d["datei"][:60], bg=ST["karte"], fg=ST["fg"], font=("Segoe UI", 9), anchor="w").pack(anchor="w", pady=(4, 0))
+                if d.get("druck_gramm"):
+                    fil = d.get("druck_filamente") or []
+                    tk.Label(k, text=f"Druck {zahl_de(d['druck_gramm'], 0)} g" + (" (" + ", ".join(f"{f['typ']} {zahl_de(f['gramm'], 0)} g" for f in fil) + ")"
+                                                                              if len(fil) > 1 else ""),
+                             bg=ST["karte"], fg=ST["muted"], font=("Segoe UI", 9), anchor="w").pack(anchor="w")
             temp = lambda ist, ziel: "–" if ist is None else f"{round(ist)}°" + (f" / {round(ziel)}°" if ziel else "")
             info = f"Düse {temp(d.get('duese'), d.get('duese_ziel'))}     Bett {temp(d.get('bett'), d.get('bett_ziel'))}"
-            if stoer and d.get("fehlercodes"):
-                info += f"     Fehler {d['fehlercodes'][0]}"
+            if d.get("tempo"):
+                info += f"     {d['tempo']}"
+            if d.get("duese_info"):
+                info += f"     Düse {d['duese_info']}"
             tk.Label(k, text=info, bg=ST["karte"], fg=ST["muted"], font=("Segoe UI", 9), anchor="w").pack(anchor="w", pady=(4, 0))
+            lf, mehr = d.get("luefter") or {}, []
+            if any(lf.get(x) is not None for x in ("bauteil", "hilfs", "gehaeuse")):
+                mehr.append("Lüfter " + " / ".join("–" if lf.get(x) is None else f"{lf[x]} %" for x in ("bauteil", "hilfs", "gehaeuse")))
+            if d.get("licht") is not None:
+                mehr.append("Licht an" if d["licht"] else "Licht aus")
+            if d.get("wlan"):
+                mehr.append(f"WLAN {d['wlan']}")
+            if d.get("sd") is not None:
+                mehr.append("SD-Karte ok" if d["sd"] else "keine SD-Karte")
+            if mehr:
+                tk.Label(k, text="     ".join(mehr), bg=ST["karte"], fg=ST["muted"], font=("Segoe UI", 8), anchor="w").pack(anchor="w", pady=(2, 0))
+            for f in d.get("fehler_texte") or [{"code": c, "text": ""} for c in (d.get("fehlercodes") or [])]:
+                tk.Label(k, text=(f["text"] or "Fehler am Drucker – Details am Drucker bzw. in der Hersteller-App") + f"  ({f['code']})", bg=ST["karte"], fg=ST["rot"],
+                         font=("Segoe UI Semibold", 9), anchor="w", wraplength=px(420), justify="left").pack(anchor="w", pady=(2, 0))
             if d.get("faecher"):
                 ams = tk.Frame(k, bg=ST["karte"])
                 ams.pack(anchor="w", pady=(6, 0))
@@ -1985,11 +3997,42 @@ class App(tk.Tk):
                     tk.Label(feld, text="  ", bg=farbe, font=("Segoe UI", 7), relief="solid", borderwidth=1).pack(side="left", padx=(0, 4))
                     tk.Label(feld, text=f.get("material", "") + (f" · {f['rest']} %" if f.get("rest") is not None else ""),
                              bg=ST["karte"], fg=ST["fg"], font=("Segoe UI", 8)).pack(side="left")
+            for a in d.get("ams") or []:
+                teil = [f"Feuchte {a['feuchte']} %" if a.get("feuchte") is not None else
+                        f"Feuchte-Stufe {a['feuchte_stufe']}/5" if a.get("feuchte_stufe") is not None else "",
+                        f"{zahl_de(a['temp'], 0)} °C" if a.get("temp") is not None else ""]
+                if any(teil):
+                    tk.Label(k, text=f"AMS {a['nr']}: " + " · ".join(t for t in teil if t), bg=ST["karte"], fg=ST["muted"],
+                             font=("Segoe UI", 8), anchor="w").pack(anchor="w", pady=(3, 0))
+            # 3.32: Kamerabild / Vorschaubild als Datei öffnen
+            if isinstance(self.db, fernzugriff.RemoteDB) and hasattr(self.db, "drucker_bild"):
+                kn = tk.Frame(k, bg=ST["karte"])
+                kn.pack(anchor="w", pady=(6, 0))
+                def bild(art, nr=nr):
+                    try:
+                        kern.oeffne_datei(self.db.drucker_bild(nr, art))
+                    except Exception as ex:
+                        messagebox.showinfo("Drucker", ("Kamera nicht erreichbar. Am Drucker „LAN-Liveview“ einschalten."
+                                                        if art == "kamera" else "Noch kein Vorschaubild für diesen Druck.") + f"\n\n{ex}", parent=self)
+                # b=bild: jeder Knopf behält SEINEN Drucker (sonst greifen alle auf den zuletzt gezeichneten zu)
+                if d.get("kamera"):
+                    ttk.Button(kn, text="Kamerabild", command=lambda b=bild: b("kamera")).pack(side="left")
+                if d.get("vorschau"):
+                    ttk.Button(kn, text="Vorschau des Drucks", command=lambda b=bild: b("vorschau")).pack(side="left", padx=(6, 0))
+                if d.get("licht") is not None and (self.kann("material") or self.kann("einstellungen")):
+                    def licht(an, nr=nr):
+                        try:
+                            self.db.drucker_licht(nr, an)
+                        except Exception as ex:
+                            return messagebox.showerror("Drucker", f"Licht konnte nicht geschaltet werden:\n{ex}", parent=self)
+                        self._s_drucker_malen()
+                    ttk.Button(kn, text="Licht aus" if d["licht"] else "Licht an",
+                               command=lambda f=licht, an=not d["licht"]: f(an)).pack(side="left", padx=(6, 0))
 
     def _s_drucker_takt(self):
         """Drucker alle 15 Sekunden neu – nur wenn die Startseite vorne ist und kein Fenster offen."""
         try:
-            if self.nb.select() == str(self.tab_start) and self.grab_current() is None:
+            if self.nb.select() == str(self.tab_start) and self._kein_grab():
                 self._s_drucker_malen()
         except (fernzugriff.Verbindungsfehler, fernzugriff.Anmeldefehler):
             pass
@@ -2062,7 +4105,7 @@ class App(tk.Tk):
         f = self.leiste(t, [("+ Neue Rechnung", self.r_neu, True), ("Öffnen / Bearbeiten", self.r_bearbeiten), ("|", None),
                             ("PDF ansehen", self.r_pdf), ("Versand …", self.r_etikett),
                             ("✉ Per Outlook senden", self.r_senden, True), ("|", None),
-                            ("Zahlung erfassen …", self.r_zahlung), ("Mahnen …", self.r_mahnen),
+                            ("Zahlung erfassen …", self.r_zahlung), ("Kontoauszug …", self.r_kontoauszug), ("Mahnen …", self.r_mahnen),
                             ("Stornieren …", self.r_stornieren), ("Löschen", self.r_loeschen)])
         self.r_suche = tk.StringVar()
         self.r_filter = tk.StringVar(value="Alle")
@@ -2203,14 +4246,19 @@ class App(tk.Tk):
         except Exception as ex:
             self.config(cursor="")
             return fehler(parent, f"Das Dokument konnte nicht erstellt werden:\n{ex}")
-        ok, meldung = kern.sende_mit_outlook(an, betreff, text, anhaenge)
+        try:
+            von = self.db.mail_absender(self.ART_NAME[art])
+        except Exception:
+            von = ""   # älterer Server ohne Absender-Einstellung
+        ok, meldung = kern.sende_mit_outlook(an, betreff, text, anhaenge, von)
         self.config(cursor="")
         try:
             if ok:
                 if markieren:
                     markieren()
+                hinweis = konto_hinweis(von, meldung)
                 messagebox.showinfo("Outlook", f"Die E-Mail mit {'PDF und E-Rechnung' if len(anhaenge) > 1 else 'PDF-Anhang'} "
-                                               "ist in Outlook geöffnet.\nBitte prüfen und dort auf „Senden“ klicken.", parent=parent)
+                                               "ist in Outlook geöffnet.\nBitte prüfen und dort auf „Senden“ klicken." + hinweis, parent=parent)
             elif messagebox.askyesno("Outlook nicht erreichbar",
                                      f"Outlook konnte nicht geöffnet werden:\n{meldung}\n\n"
                                      "Hinweis: Das „neue Outlook“ und Outlook im Browser unterstützen das nicht – "
@@ -2244,8 +4292,33 @@ class App(tk.Tk):
             return
         if r["offen_betrag"] <= 0.004:
             return messagebox.showinfo("Bezahlt", "Diese Rechnung ist vollständig bezahlt.\nZahlungen siehst du im Rechnungsfenster.", parent=self)
-        if ZahlungsDialog(self, self.db, r).zeigen():
+        zid = ZahlungsDialog(self, self.db, r).zeigen()
+        if zid:
             self.alles_laden()
+            zahlung_bestaetigen_fragen(self, self.db, rid, zid)
+
+    def r_kontoauszug(self):
+        """3.25: Kontoauszug (CSV/CAMT) einlesen und Zahlungseingänge den offenen Rechnungen zuordnen."""
+        offen = self.db.kontoauszug_offen()
+        p = filedialog.askopenfilename(parent=self, title="Kontoauszug wählen (CSV oder CAMT aus dem Online-Banking)",
+                                       filetypes=[("Kontoauszug", "*.csv *.txt *.xml *.zip"), ("Alle Dateien", "*.*")])
+        if not p:
+            if offen["umsaetze"] and messagebox.askyesno("Offene Umsätze", f"{len(offen['umsaetze'])} Umsätze aus früher eingelesenen "
+                                                         "Kontoauszügen sind noch nicht zugeordnet. Jetzt anzeigen?", parent=self):
+                KontoauszugDialog(self, self.db, offen, "").zeigen()
+                self.alles_laden()
+            return
+        import base64
+        try:
+            with open(p, "rb") as f:
+                daten = f.read()
+            if len(daten) > 3_000_000:
+                raise ValueError("Die Datei ist zu groß (höchstens 3 MB).")
+            erg = self.db.kontoauszug_einlesen(base64.b64encode(daten).decode(), p.replace("\\", "/").split("/")[-1])
+        except (OSError, ValueError) as ex:
+            return fehler(self, ex)
+        KontoauszugDialog(self, self.db, erg, p.replace("\\", "/").split("/")[-1]).zeigen()
+        self.alles_laden()
 
     def r_mahnen(self):
         rid = self._gewaehlt()
@@ -2380,6 +4453,8 @@ class App(tk.Tk):
             except Exception as ex:
                 return fehler(self, ex)
             self.alles_laden()
+            if status == "Abgelehnt":     # 3.52: kurze Rückmeldung an den Kunden anbieten
+                AbsageDialog(self, self.db, "angebot", aid).zeigen()
 
     def ag_loeschen(self):
         aid = self._ag_gewaehlt()
@@ -2397,7 +4472,7 @@ class App(tk.Tk):
         t = ttk.Frame(self.nb, padding=10)
         self.nb.add(t, text="  Kunden  ")
         f = self.leiste(t, [("+ Neuer Kunde", self.k_neu, True), ("Bearbeiten", self.k_bearbeiten), ("Löschen", self.k_loeschen),
-                            ("|", None), ("Rechnungen dieses Kunden", self.k_rechnungen), ("|", None),
+                            ("|", None), ("Rechnungen dieses Kunden", self.k_rechnungen), ("Briefe", self.k_briefe), ("|", None),
                             ("Datenauskunft (PDF)", self.k_auskunft), ("Kundendaten löschen …", self.k_anonymisieren),
                             ("|", None), ("Für DHL-Adressbuch …", self.k_dhl_export)])
         self.k_suche = tk.StringVar()
@@ -2491,14 +4566,257 @@ class App(tk.Tk):
         self.r_suche.set(self.db.kunde(kid)["kdnr"])
         self.nb.select(0)
 
+    def k_briefe(self):
+        kid = auswahl(self.k_tv)
+        if kid is None:
+            return
+        self.b_suche.set(self.db.kunde(kid)["name"])
+        self.nb.select(self.tab_briefe)
+
     # ---------- Material ----------
+    # ---------- 3.27: Auftragstafel ----------
+    def _tab_tafel(self):
+        t = ttk.Frame(self.nb, padding=10)
+        self.tab_tafel = t
+        self.nb.add(t, text="  Aufträge  ")
+        f = ttk.Frame(t)
+        f.pack(fill="x", pady=(4, 8))
+        darf = self.kann("rechnungen") or self.kann("angebote") or self.kann("versand")
+        ttk.Button(f, text="Öffnen", command=self.t_oeffnen, style="Akzent.TButton").pack(side="left", padx=(0, 4))
+        if darf:
+            ttk.Button(f, text="◀ zurück", command=lambda: self.t_schieben(-1)).pack(side="left", padx=(0, 4))
+            ttk.Button(f, text="weiter ▶", command=lambda: self.t_schieben(1)).pack(side="left", padx=(0, 4))
+            ttk.Button(f, text="✓ Von der Tafel nehmen", command=lambda: self.t_schieben(None)).pack(side="left", padx=(0, 4))
+            if hasattr(self.db, "auftrag_drucker"):
+                ttk.Button(f, text="🖨 Drucker …", command=self.t_drucker).pack(side="left", padx=(12, 4))
+        if hasattr(self.db, "warteschlange"):
+            ttk.Button(f, text="Warteschlange …", command=lambda: WarteschlangeDialog(self, self.db, self.t_laden)).pack(side="left", padx=(0, 4))
+        spalten = ttk.Frame(t)
+        spalten.pack(fill="both", expand=True)
+        self.t_tvs = []
+        for i, st in enumerate(["Angefragt", "Angenommen", "Im Druck", "Fertig", "Versendet"]):   # 3.42: + Angefragt
+            sp = ttk.Frame(spalten)
+            sp.grid(row=0, column=i, sticky="nsew", padx=(0 if i == 0 else 4, 0))
+            spalten.columnconfigure(i, weight=1, uniform="tafel")
+            lbl = ttk.Label(sp, text=st, font=("Segoe UI", 11, "bold"), foreground=TEAL)
+            lbl.pack(anchor="w")
+            rahmen, tv = baum(sp, [("beleg", "Beleg", 110, "w"), ("kunde", "Kunde", 120, "w"), ("betrag", "Betrag", 70, "e")], 18)
+            rahmen.pack(fill="both", expand=True)
+            tv.bind("<Double-1>", lambda e: self.t_oeffnen())
+            tv.bind("<<TreeviewSelect>>", lambda e, tv=tv: self._t_auswahl(tv))
+            self.t_tvs.append((st, tv, lbl))
+        spalten.rowconfigure(0, weight=1)
+        self.t_info = ttk.Label(t, text="", style="Info.TLabel", wraplength=px(900))
+        self.t_info.pack(anchor="w", pady=(8, 0))
+        self.t_karten = {}
+        self.t_gewaehlt = None
+
+    def t_laden(self):
+        try:
+            d = self.db.auftragstafel()
+        except Exception as ex:
+            self.t_info.configure(text=str(ex))
+            return
+        self.t_karten = {}
+        for st, tv, lbl in self.t_tvs:
+            tv.delete(*tv.get_children())
+            karten = [k for k in d["karten"] if k["stufe"] == st]
+            lbl.configure(text=f"{st} ({len(karten)})")
+            for k in karten:
+                iid = f"{k['art']}-{k['id']}"
+                self.t_karten[iid] = k
+                if k["art"] == "anfrage":           # 3.43: Anfrage von der Website
+                    tv.insert("", "end", iid=iid, values=("✉ Anfrage" + (" 📎" if k["dateien"] else ""), k["kunde"], ""))
+                    continue
+                tv.insert("", "end", iid=iid, values=(("A " if k["art"] == "angebot" else "R ") + k["nr"]
+                                                      + (" ✓" if k["bezahlt"] else "") + (" 📎" if k["dateien"] else "")
+                                                      + (f" 🖨{k['drucker']}" if k.get("drucker") else ""),
+                                                      k["kunde"], euro(k["betrag"])))
+        self.t_info.configure(text="Doppelklick öffnet den Beleg. ✉ = neue Anfrage von der Website. Angenommene Angebote und Rechnungs-Entwürfe erscheinen von selbst; "
+                                   "mit Sendungsnummer rutscht die Karte nach „Versendet“ und verschwindet nach 14 Tagen. "
+                                   "R = Rechnung, A = Angebot, ✓ = bezahlt, 📎 = Dateien.")
+
+    def _t_auswahl(self, tv):
+        sel = tv.selection()
+        if not sel:
+            return
+        self.t_gewaehlt = sel[0]
+        for _, andere, _ in self.t_tvs:
+            if andere is not tv and andere.selection():
+                andere.selection_remove(*andere.selection())
+        k = self.t_karten.get(sel[0])
+        if k:
+            self.t_info.configure(text=f"{'Angebot' if k['art'] == 'angebot' else 'Rechnung'} {k['nr']} · {k['kunde']} · "
+                                       f"{euro(k['betrag'])} · {k['beleg_status']}" + (f"\n{k['inhalt']}" if k["inhalt"] else ""))
+
+    def t_drucker(self):
+        k = self.t_karten.get(self.t_gewaehlt or "")
+        if not k:
+            return messagebox.showinfo("Hinweis", "Bitte zuerst einen Auftrag anklicken.", parent=self)
+        if k["art"] == "anfrage":
+            return messagebox.showinfo("Hinweis", "Erst ein Angebot aus der Anfrage erstellen, dann den Drucker zuordnen.", parent=self)
+        DruckerWahlDialog(self, self.db, k, self.t_laden)
+
+    def t_oeffnen(self):
+        k = self.t_karten.get(self.t_gewaehlt or "")
+        if not k:
+            return messagebox.showinfo("Hinweis", "Bitte zuerst einen Auftrag anklicken.", parent=self)
+        if k["art"] == "anfrage":
+            return AnfrageDialog(self, self.db, k["id"], self.t_laden)
+        self.beleg_oeffnen(k["art"], k["id"])
+
+    def t_schieben(self, richtung):
+        k = self.t_karten.get(self.t_gewaehlt or "")
+        if not k:
+            return messagebox.showinfo("Hinweis", "Bitte zuerst einen Auftrag anklicken.", parent=self)
+        if k["art"] == "anfrage":
+            return AnfrageDialog(self, self.db, k["id"], self.t_laden)
+        stufen = [st for st, _, _ in self.t_tvs]
+        if richtung is None:
+            ziel = "Erledigt"
+        else:
+            i = stufen.index(k["stufe"]) + richtung
+            if not 0 <= i < len(stufen):
+                return
+            ziel = stufen[i]
+        try:
+            self.db.auftrag_stufe(k["art"], k["id"], ziel)
+        except ValueError as ex:
+            return fehler(self, ex)
+        self.t_laden()
+        iid = f"{k['art']}-{k['id']}"
+        for _, tv, _ in self.t_tvs:
+            if tv.exists(iid):
+                tv.selection_set(iid)
+                tv.see(iid)
+
+    # ---------- 3.27: Lager ----------
+    def _tab_lager(self):
+        t = ttk.Frame(self.nb, padding=10)
+        self.tab_lager = t
+        self.nb.add(t, text="  Lager  ")
+        self.leiste(t, [("+ Neuer Artikel", self.l_neu, True), ("Bearbeiten", self.l_bearbeiten), ("|", None),
+                        ("Gedruckt …", lambda: self.l_zugang()), ("Lager-Inventur …", self.l_inventur),
+                        ("Buchungen ansehen", self.l_buchungen), ("Artikel löschen", self.l_loeschen)])
+        rahmen, self.l_tv = baum(t, [("nr", "Art.-Nr.", 70, "center"), ("bez", "Bezeichnung", 240, "w"), ("preis", "Preis", 80, "e"),
+                                     ("bestand", "Bestand", 80, "e"), ("res", "reserviert", 80, "e"), ("min", "Mindest", 70, "e"),
+                                     ("mat", "Material", 160, "w"), ("st", "Status", 100, "center")])
+        rahmen.pack(fill="both", expand=True)
+        self.l_tv.bind("<Double-1>", lambda e: self.l_bearbeiten())
+        ttk.Label(t, text="Für Teile auf Vorrat: „Gedruckt“ erhöht den Bestand und bucht das Filament ab. In Rechnungen die Position "
+                          "„Aus dem Lager“ wählen – verkaufte Stück zählen automatisch ab (Entwürfe reserviert, Stornos kommen zurück).",
+                  style="Info.TLabel", wraplength=px(900)).pack(anchor="w", pady=(8, 0))
+
+    def l_laden(self):
+        if not hasattr(self, "l_tv"):
+            return
+        sel = self.l_tv.selection()
+        self.l_tv.delete(*self.l_tv.get_children())
+        try:
+            liste = self.db.lagerartikel(False)
+        except Exception:
+            return
+        for a in liste:
+            knapp = a["mindestbestand"] > 0 and a["bestand"] < a["mindestbestand"]
+            self.l_tv.insert("", "end", iid=str(a["id"]), tags=("rot",) if knapp else (), values=(
+                a["artnr"], a["bezeichnung"], euro(a["preis"]), zahl_de(a["bestand"], 0), zahl_de(a["reserviert"], 0),
+                zahl_de(a["mindestbestand"], 0), (a["mat_bez"] or "") + (f" · {zahl_de(a['gramm'], 1)} g" if a["gramm"] else ""),
+                "Nachdrucken" if knapp else "OK" if a["bestand"] > 0 else "leer"))
+        if sel and self.l_tv.exists(sel[0]):
+            self.l_tv.selection_set(sel[0])
+
+    def _l_gewaehlt(self, lid=None):
+        lid = lid or auswahl(self.l_tv)
+        if lid is None:
+            messagebox.showinfo("Hinweis", "Bitte zuerst einen Artikel anklicken.", parent=self)
+            return None
+        return self.db.lagerartikel_eins(lid)
+
+    def l_neu(self):
+        d = LagerartikelDialog(self, self.db).zeigen()
+        if d:
+            try:
+                self.db.speichere_lagerartikel(d)
+            except ValueError as ex:
+                return fehler(self, ex)
+            self.alles_laden()
+
+    def l_bearbeiten(self):
+        a = self._l_gewaehlt()
+        if not a:
+            return
+        d = LagerartikelDialog(self, self.db, a).zeigen()
+        if d:
+            try:
+                self.db.speichere_lagerartikel(d, a["id"])
+            except ValueError as ex:
+                return fehler(self, ex)
+            self.alles_laden()
+
+    def l_zugang(self, lid=None):
+        a = self._l_gewaehlt(lid)
+        if not a:
+            return
+        d = Dialog(self, f"Gedruckt: {a['bezeichnung']}")
+        d.feld("menge", "Stück", "", 8)
+        d.feld("datum", "Datum", datum_de(dt.date.today().isoformat()), 12)
+        mat = tk.BooleanVar(value=True)
+        if a["material_id"] and a["gramm"]:
+            ttk.Checkbutton(d.inhalt, text=f"Filament abbuchen ({zahl_de(a['gramm'], 1)} g je Stück {a['mat_bez'] or ''})",
+                            variable=mat).grid(row=d.zeile, column=1, columnspan=2, sticky="w")
+            d.zeile += 1
+        d.pruefe = lambda: self.db.lager_zugang(a["id"], {"menge": zahl(d.werte()["menge"] or "0"), "datum": datum_iso(d.werte()["datum"]),
+                                                          "material_buchen": mat.get()})
+        d.knoepfe("Buchen")
+        if d.zeigen():
+            self.alles_laden()
+
+    def l_inventur(self):
+        a = self._l_gewaehlt()
+        if not a:
+            return
+        d = Dialog(self, f"Inventur: {a['bezeichnung']}")
+        d.feld("ist", "Tatsächlicher Bestand (Stück)", zahl_de(a["bestand"], 0), 8)
+        d.pruefe = lambda: ("ok", self.db.lager_korrektur(a["id"], zahl(d.werte()["ist"] or "0")))
+        d.knoepfe("Übernehmen")
+        if d.zeigen():
+            self.alles_laden()
+
+    def l_buchungen(self):
+        a = self._l_gewaehlt()
+        if not a:
+            return
+        w = tk.Toplevel(self)
+        w.title(f"Lagerbuchungen: {a['bezeichnung']}")
+        w.transient(self)
+        rahmen, tv = baum(w, [("dat", "Datum", 90, "center"), ("grund", "Grund", 120, "w"), ("menge", "Menge", 70, "e"),
+                              ("notiz", "Notiz", 220, "w"), ("von", "von", 90, "w")], 12)
+        rahmen.pack(fill="both", expand=True, padx=10, pady=10)
+        for b in self.db.lagerbuchungen(a["id"]):
+            tv.insert("", "end", values=(datum_de(b["datum"]), b["grund"], ("+" if b["menge"] > 0 else "") + zahl_de(b["menge"], 0),
+                                         b["notiz"] or "", b["erfasst_von"] or ""))
+        ttk.Label(w, text=f"Bestand {zahl_de(a['bestand'], 0)} · verkauft {zahl_de(a['verkauft'], 0)} · reserviert {zahl_de(a['reserviert'], 0)}",
+                  style="Info.TLabel").pack(anchor="w", padx=10, pady=(0, 10))
+
+    def l_loeschen(self):
+        a = self._l_gewaehlt()
+        if a and messagebox.askyesno("Löschen", f"Artikel „{a['bezeichnung']}“ löschen?\n\nWurde er schon gebucht oder verkauft, "
+                                                "wird er nur ausgeblendet.", parent=self):
+            try:
+                messagebox.showinfo("Lager", f"Artikel {self.db.loesche_lagerartikel(a['id'])}.", parent=self)
+            except ValueError as ex:
+                return fehler(self, ex)
+            self.alles_laden()
+
     def _tab_material(self):
         t = ttk.Frame(self.nb, padding=10)
         self.tab_material = t
         self.nb.add(t, text="  Material  ")
         self.leiste(t, [("+ Neues Material", self.m_neu, True), ("Bearbeiten", self.m_bearbeiten), ("Löschen", self.m_loeschen),
                         ("|", None), ("Spulen gekauft …", self.m_kauf), ("Verbrauch buchen …", self.m_verbrauch),
-                        ("Inventur …", self.m_inventur), ("Buchungen ansehen", self.m_buchungen)])
+                        ("Inventur …", self.m_inventur), ("Buchungen ansehen", self.m_buchungen),
+                        ("|", None), ("Einkaufsliste …", lambda: EinkaufslisteFenster(self, self.db)),
+                        ("Drucker-Wartung …", lambda: WartungFenster(self, self.db))])
         rahmen, self.m_tv = baum(t, [("nr", "Mat-Nr.", 70, "center"), ("bez", "Bezeichnung", 180, "w"),
                                      ("typ", "Typ", 70, "center"), ("herst", "Hersteller", 120, "w"),
                                      ("farbe", "Farbe", 100, "w"), ("preis", "Preis/Spule", 90, "e"),
@@ -2669,9 +4987,13 @@ class App(tk.Tk):
         z[0] += 1
         ttk.Label(t, text="Paketdienst (Vorgabe)").grid(row=z[0], column=0, sticky="w", pady=2)
         self.dienst_var = tk.StringVar(value="DHL")
-        ttk.Combobox(t, textvariable=self.dienst_var, values=["DHL", "Hermes", "DPD"], width=16,
+        ttk.Combobox(t, textvariable=self.dienst_var, values=["DHL", "Deutsche Post", "Hermes", "DPD"], width=16,
                      state="readonly").grid(row=z[0], column=1, sticky="w", pady=2)
         ttk.Label(t, text="vorausgewählt im Versand-Fenster", foreground="#6B7B83").grid(row=z[0], column=2, sticky="w", padx=6)
+        z[0] += 1
+        feld("verpackung_gramm", "Gewicht der Verpackung (g)", 8, "für den Versandvorschlag in Rechnung und Angebot")
+        ttk.Button(t, text="Versandarten und Preise …", command=lambda: VersandartenDialog(self, self.db).zeigen()).grid(
+            row=z[0], column=1, sticky="w", pady=(2, 6))
         z[0] += 1
         titel("Steuer und Zahlung")
         self.ku = tk.BooleanVar()
@@ -2683,9 +5005,91 @@ class App(tk.Tk):
         titel("Preiskalkulation")
         feld("maschinensatz", "Maschinensatz € pro Druckstunde", 10, "Strom + Verschleiß + Abschreibung")
         feld("aufschlag", "Aufschlag in %", 10, "auf Material- + Maschinenkosten")
+        feld("mindestpreis", "Mindestpreis pro Auftrag €", 10, "Ware ohne Versand darunter → Aufschlag-Position; 0 = aus")
         ttk.Label(t, text="Stückpreis = (Gewicht × Filamentpreis je g + Druckzeit × Maschinensatz) × (1 + Aufschlag)",
                   foreground="#6B7B83").grid(row=z[0], column=0, columnspan=3, sticky="w")
         z[0] += 1
+        titel("Benachrichtigungen aufs Handy (ntfy)")
+        feld("ntfy_thema", "Thema", 40, "in der App ntfy abonnieren – Druck fertig, Störung, Sicherung")
+        feld("ntfy_server", "Server", 40, "Standard: https://ntfy.sh")
+        knopf = ttk.Frame(t)
+        knopf.grid(row=z[0], column=1, columnspan=2, sticky="w", pady=(0, 4))
+        z[0] += 1
+        def ntfy_test():
+            try:
+                messagebox.showinfo("Benachrichtigung", self.db.ntfy_test(), parent=self)
+            except Exception as ex:
+                fehler(self, ex)
+        def pruefen():
+            try:
+                self.db.sicherung_pruefen()
+                messagebox.showinfo("Sicherung", "Prüfung gestartet – das Ergebnis erscheint in ein paar Minuten "
+                                                 "(Warnung oben bzw. Einstellungen in der Web-App).", parent=self)
+            except Exception as ex:
+                fehler(self, ex)
+        if hasattr(self.db, "ntfy_test"):
+            ttk.Button(knopf, text="Testnachricht senden (vorher speichern)", command=ntfy_test).pack(side="left")
+        # 3.43: Anfragen von der Website
+        if hasattr(self.db, "website_status") and self.kann("einstellungen"):
+            titel("Anfragen von der Website")
+            feld("website_anfragen_url", "Abholstelle", 50, "z. B. https://deine-domain.de/anfrage-abholen.php")
+            wk = ttk.Frame(t)
+            wk.grid(row=z[0], column=0, columnspan=3, sticky="w", pady=(0, 2))
+            z[0] += 1
+            w_text = tk.StringVar(value="")
+            ttk.Label(t, textvariable=w_text, foreground="#6B7B83", wraplength=px(620)).grid(row=z[0], column=0, columnspan=3, sticky="w")
+            z[0] += 1
+
+            def w_zeigen():
+                try:
+                    w = self.db.website_status()
+                except Exception as ex:
+                    return w_text.set(str(ex))
+                w_text.set(("Eingerichtet – Abruf alle 5 Minuten. " if w["eingerichtet"] else "Noch nicht eingerichtet. ")
+                           + (w.get("meldung") or "") + (f" ({w['letzter_abruf'][:16].replace('T', ' ')})" if w.get("letzter_abruf") else ""))
+
+            def w_konfig():
+                if not messagebox.askyesno("Zugangsdatei", "Es wird ein neuer Schlüssel erzeugt. Die Datei konfig.php muss danach per WebFTP "
+                                           "in den Ordner „anfragen“ auf dem Webspace – die alte gilt dann nicht mehr. Weiter?", parent=self):
+                    return
+                pfad = filedialog.asksaveasfilename(parent=self, initialfile="konfig.php", defaultextension=".php",
+                                                    filetypes=[("PHP-Datei", "*.php")])
+                if not pfad:
+                    return
+                try:
+                    Path(pfad).write_bytes(self.db.website_konfig())
+                except Exception as ex:
+                    return fehler(self, ex)
+                messagebox.showinfo("Zugangsdatei", f"Gespeichert: {pfad}\n\nJetzt per WebFTP in den Ordner „anfragen“ auf deinem Webspace laden.", parent=self)
+                w_zeigen()
+
+            def w_abrufen():
+                try:
+                    r = self.db.website_abrufen()
+                    messagebox.showinfo("Anfragen", r.get("meldung", ""), parent=self)
+                    if r.get("neu"):
+                        self.alles_laden()
+                except Exception as ex:
+                    fehler(self, ex)
+                w_zeigen()
+            ttk.Button(wk, text="Zugangsdatei speichern …", command=w_konfig).pack(side="left")
+            ttk.Button(wk, text="Jetzt abrufen", command=w_abrufen).pack(side="left", padx=(6, 0))
+            self.after(300, w_zeigen)
+        # 3.40: eigener Abschnitt „Sicherung“ (vorher versteckt bei den Benachrichtigungen)
+        titel("Sicherung")
+        sk = ttk.Frame(t)
+        sk.grid(row=z[0], column=0, columnspan=3, sticky="w", pady=(0, 4))
+        z[0] += 1
+        if self.kann("einstellungen"):
+            ttk.Button(sk, text="Sicherung herunterladen …", command=self.e_sicherung).pack(side="left")
+        if hasattr(self.db, "sicherung_pruefen"):
+            ttk.Button(sk, text="Sicherung jetzt prüfen", command=pruefen).pack(side="left", padx=(6, 0))
+        if hasattr(self.db, "wh_vorbereiten"):
+            ttk.Button(sk, text="Sicherung einspielen …", command=lambda: SicherungEinspielen(self, self.db)).pack(side="left", padx=(6, 0))
+        titel("Steuerberatung (DATEV-Export)")
+        feld("datev_berater", "Berater-Nr.", 12)
+        feld("datev_mandant", "Mandanten-Nr.", 12)
+        feld("datev_skr", "Kontenrahmen (03 / 04)", 6, "SKR 03 oder SKR 04")
         titel("Rechnungstexte")
         self.ap_zeigen = tk.BooleanVar(value=True)
         ttk.Checkbutton(t, text="„Ihr Kontakt: …“ auf Rechnungen, Angeboten und Mahnungen zeigen "
@@ -2694,6 +5098,7 @@ class App(tk.Tk):
         z[0] += 1
         feld("einleitung", "Einleitungssatz", 80)
         feld("schluss", "Schlusssatz", 80)
+        feld("materialhinweis_allgemein", "Hinweis Material (allgemein)", 80, "auf Rechnung und Angebot")
         self.e_texte = {}
 
         def textfeld(key, platzhalter, hoehe=7):
@@ -2705,6 +5110,17 @@ class App(tk.Tk):
             ttk.Label(t, text="Platzhalter: " + platzhalter, foreground="#6B7B83").grid(row=z[0], column=1, columnspan=2, sticky="w")
             z[0] += 1
 
+        titel("Absender-Adressen (E-Mail-Versand)")
+        ttk.Label(t, text="Leer = die allgemeine E-Mail-Adresse oben. Jede Adresse muss in Outlook als eigenes Konto eingerichtet sein. "
+                          "Sie steht auch im Kopf des jeweiligen PDFs.", foreground="#6B7B83", wraplength=760).grid(
+            row=z[0], column=0, columnspan=3, sticky="w")
+        z[0] += 1
+        feld("mail_von_rechnung", "Rechnungen und Stornos", 46, "z. B. rechnung@deine-domain.de")
+        feld("mail_von_angebot", "Angebote", 46, "z. B. info@deine-domain.de")
+        feld("mail_von_mahnung", "Zahlungserinnerungen/Mahnungen", 46, "z. B. mahnung@deine-domain.de")
+        feld("mail_von_zahlung", "Zahlungsbestätigungen", 46, "z. B. zahlung@deine-domain.de")
+        feld("mail_von_versand", "Versandbestätigungen", 46, "z. B. versand@deine-domain.de")
+        feld("mail_von_brief", "Briefe", 46, "z. B. info@deine-domain.de")
         titel("E-Mail Rechnung (Outlook)")
         feld("mail_betreff", "Betreff", 80)
         textfeld("mail_text", "{NAME} {NR} {BETRAG} {FAELLIG} {FIRMA} {INHABER} {ANSPRECHPARTNER}", 9)
@@ -2722,6 +5138,15 @@ class App(tk.Tk):
         titel("Stornorechnung")
         feld("mail_betreff_storno", "E-Mail-Betreff", 80)
         textfeld("mail_text_storno", "{NAME} {NR} {RECHNUNG} {BETRAG} {FIRMA} {INHABER} {ANSPRECHPARTNER}")
+        titel("Zahlungsbestätigung")
+        feld("mail_betreff_zahlung", "E-Mail-Betreff", 80)
+        textfeld("mail_text_zahlung", "{NAME} {RECHNUNG} {BETRAG} {DATUM} {STAND} {OFFEN} {FIRMA} {INHABER} {ANSPRECHPARTNER}")
+        titel("Versandbestätigung")
+        feld("mail_betreff_versand", "E-Mail-Betreff", 80)
+        textfeld("mail_text_versand", "{NAME} {RECHNUNG} {DIENST} {SENDUNGSNUMMER} {LINK} {FIRMA} {INHABER} {ANSPRECHPARTNER}")
+        titel("Brief per E-Mail")
+        feld("mail_betreff_brief", "E-Mail-Betreff", 80)
+        textfeld("mail_text_brief", "{NAME} {BETREFF} {NR} {FIRMA} {INHABER} {KDNR}")
         titel("Verfahrensdokumentation")
         ttk.Label(t, text="Diese Angaben kennt das Programm nicht selbst. Was leer bleibt, steht im PDF rot als „bitte ergänzen“.",
                   foreground="#6B7B83").grid(row=z[0], column=0, columnspan=3, sticky="w")
@@ -2769,7 +5194,9 @@ class App(tk.Tk):
             else:
                 ttk.Button(doku, text="Update einspielen …", command=self.e_update_einspielen).pack(side="left", padx=6)
         verschl = "verschlüsselt (HTTPS)" if self.db.server.startswith("https") else "UNVERSCHLÜSSELT – siehe Anleitung „Verschlüsselung“"
-        ttk.Label(t, text=f"Verbindung zum Pi: {verschl}", foreground="#6B7B83").grid(row=z[0] + 3, column=0, columnspan=3, sticky="w", pady=(10, 0))
+        if fernzugriff.einzelplatz():
+            verschl = "Daten auf diesem PC (ohne Raspberry Pi)"
+        ttk.Label(t, text=verschl if fernzugriff.einzelplatz() else f"Verbindung zum Pi: {verschl}", foreground="#6B7B83").grid(row=z[0] + 3, column=0, columnspan=3, sticky="w", pady=(10, 0))
         ttk.Label(t, text=f"3D-Druck-Verwaltung {VERSION} · Open Source (MIT-Lizenz)", foreground="#6B7B83").grid(
             row=z[0] + 4, column=0, columnspan=3, sticky="w", pady=(4, 0))
         konto = ttk.Frame(t)
@@ -2908,13 +5335,110 @@ class App(tk.Tk):
         self.k_laden()
         self.m_laden()
         self.a_laden()
+        self.b_laden()
         aktuell = self.nb.select()
         if aktuell == str(self.tab_start):
             self.s_laden()
-        if aktuell == str(self.tab_uebersicht):
+        if getattr(self, "tab_uebersicht", None) is not None and aktuell == str(self.tab_uebersicht):
             self.u_laden()
         if getattr(self, "tab_protokoll", None) is not None and aktuell == str(self.tab_protokoll):
             self.p_laden(neu=True)
+        if aktuell == str(self.tab_tafel):
+            self.t_laden()
+        self.l_laden()
+        self.f_laden()
+
+    # ---------- 3.28: Fahrtenbuch ----------
+    def _tab_fahrten(self):
+        t = ttk.Frame(self.nb, padding=10)
+        self.tab_fahrten = t
+        self.nb.add(t, text="  Fahrten  ")
+        f = self.leiste(t, [("+ Fahrt eintragen", self.f_neu, True), ("Fahrt bearbeiten", self.f_bearbeiten), ("Fahrt löschen", self.f_loeschen),
+                            ("|", None), ("Feste Ziele …", lambda: FahrtzieleFenster(self, self.db)),
+                            ("Paketabgabe-Vorschläge …", self.f_vorschlaege),
+                            ("Fahrtenbuch (PDF)", lambda: kern.oeffne_datei(self.db.fahrtenbuch_pdf(self.f_jahr.get())))])
+        self.f_jahr = tk.StringVar(value=str(dt.date.today().year))
+        self.f_jahr_cb = ttk.Combobox(f, textvariable=self.f_jahr, width=7, state="readonly")
+        self.f_jahr_cb.pack(side="right")
+        ttk.Label(f, text="Jahr:").pack(side="right", padx=(0, 4))
+        self.f_jahr_cb.bind("<<ComboboxSelected>>", lambda e: self.f_laden())
+        rahmen, self.f_tv = baum(t, [("datum", "Datum", 90, "center"), ("ziel", "Ziel", 260, "w"), ("zweck", "Zweck", 150, "w"),
+                                     ("beleg", "Gehört zu", 130, "w"), ("strecke", "Strecke", 100, "center"), ("km", "km", 70, "e"),
+                                     ("betrag", "Betrag", 90, "e")])
+        rahmen.pack(fill="both", expand=True)
+        self.f_tv.bind("<Double-1>", lambda e: self.f_bearbeiten())
+        self.f_info = ttk.Label(t, text="", style="Info.TLabel")
+        self.f_info.pack(anchor="w", pady=(8, 0))
+        ttk.Label(t, text="Geschäftsfahrten mit dem privaten Auto (km-Pauschale je gefahrenem km). Die Summe jedes Monats steht automatisch "
+                          "als Ausgabe „Fahrtkosten“ in den Ausgaben und in der Anlage EÜR (Kz 147). Fahrten zwischen Wohnung und Werkstatt zählen nicht.",
+                  style="Info.TLabel", wraplength=px(900)).pack(anchor="w", pady=(4, 0))
+
+    def f_laden(self):
+        if not hasattr(self, "f_tv"):
+            return
+        jahre = sorted({str(dt.date.today().year), self.f_jahr.get(), *self.db.jahre()}, reverse=True)
+        self.f_jahr_cb.configure(values=jahre)
+        self.f_tv.delete(*self.f_tv.get_children())
+        try:
+            liste = self.db.fahrten(self.f_jahr.get())
+            vs = self.db.fahrt_vorschlaege() if self.kann("ausgaben") else []
+        except Exception:
+            return
+        for x in liste:
+            beleg = f"{'Rechnung' if x['art'] == 'rechnung' else 'Angebot'} {x['beleg_nr']}" if x.get("beleg_nr") else ""
+            self.f_tv.insert("", "end", iid=str(x["id"]), values=(
+                datum_de(x["datum"]), x["ziel"], x["zweck"], beleg, "hin + zurück" if x["hin_zurueck"] else "einfach",
+                zahl_de(x["km"], 1), euro(x["betrag"])))
+        self.f_info.configure(text=f"{len(liste)} Fahrt(en) · {zahl_de(sum(x['km'] for x in liste), 1)} km · Fahrtkosten "
+                                   f"{euro(sum(x['betrag'] for x in liste))}"
+                                   + (f" · {len(vs)} Paketabgabe(n) noch nicht eingetragen" if vs else ""))
+        try:
+            self.nb.tab(self.tab_fahrten, text=f"  Fahrten ({len(vs)})  " if vs else "  Fahrten  ")
+        except Exception:
+            pass
+
+    def f_neu(self, vorlage=None):
+        if FahrtDialog(self, self.db, vorlage=vorlage).zeigen():
+            self.alles_laden()
+
+    def f_bearbeiten(self):
+        fid = auswahl(self.f_tv)
+        if fid is None:
+            return messagebox.showinfo("Hinweis", "Bitte zuerst eine Fahrt anklicken.", parent=self)
+        if FahrtDialog(self, self.db, self.db.fahrt(fid)).zeigen():
+            self.alles_laden()
+
+    def f_loeschen(self):
+        fid = auswahl(self.f_tv)
+        if fid is None:
+            return
+        x = self.db.fahrt(fid)
+        if messagebox.askyesno("Löschen", f"Fahrt vom {datum_de(x['datum'])} nach „{x['ziel']}“ löschen?\n"
+                                          "Die Fahrtkosten des Monats werden neu berechnet.", parent=self):
+            self.db.loesche_fahrt(fid)
+            self.alles_laden()
+
+    def f_vorschlag(self, v):
+        z = next((z for z in self.db.fahrtziele() if z["zweck"] == "Paketabgabe"), None)
+        self.f_neu({"datum": v["datum"], "zweck": "Paketabgabe", "ziel": z["name"] if z else "Paketabgabe", "ziel_id": z["id"] if z else None,
+                    "km_einfach": z["km"] if z else "", "hin_zurueck": 1,
+                    "notiz": f"{len(v['pakete'])} Paket(e): Rechnung {', '.join(v['pakete'])}"})
+
+    def f_vorschlaege(self):
+        vs = self.db.fahrt_vorschlaege()
+        if not vs:
+            return messagebox.showinfo("Paketabgabe", "Alle Paketabgaben der letzten 30 Tage sind eingetragen.", parent=self)
+        for v in vs:
+            frage = (f"Am {datum_de(v['datum'])} wurden {len(v['pakete'])} Paket(e) ({', '.join(v['dienste'])}) verschickt – "
+                     f"Rechnung {', '.join(v['pakete'])}.\n\nJa = Fahrt eintragen · Nein = nicht gefahren (ausblenden) · Abbrechen = später")
+            a = messagebox.askyesnocancel("Fahrt zur Paketabgabe?", frage, parent=self)
+            if a is None:
+                break
+            if a:
+                self.f_vorschlag(v)
+            else:
+                self.db.fahrt_vorschlag_ignorieren(v["datum"])
+        self.alles_laden()
 
     # ---------- Ausgaben ----------
     def _tab_ausgaben(self):
@@ -2944,10 +5468,11 @@ class App(tk.Tk):
         self.a_tv.delete(*self.a_tv.get_children())
         liste = self.db.ausgaben(self.a_jahr.get(), self.a_suche.get().strip())
         for a in liste:
-            self.a_tv.insert("", "end", iid=str(a["id"]), tags=() if a["beleg_datei"] else ("rot",), values=(
+            fb = bool(a["quelle"]) if "quelle" in a.keys() else False
+            self.a_tv.insert("", "end", iid=str(a["id"]), tags=() if a["beleg_datei"] or fb else ("rot",), values=(
                 datum_de(a["datum"]), a["lieferant"], a["beschreibung"] or "", a["kategorie"],
-                "ja" if a["beleg_datei"] else "fehlt", euro(a["betrag"])))
-        ohne = sum(1 for a in liste if not a["beleg_datei"])
+                "Fahrten" if fb else "ja" if a["beleg_datei"] else "fehlt", euro(a["betrag"])))
+        ohne = sum(1 for a in liste if not a["beleg_datei"] and not ("quelle" in a.keys() and a["quelle"]))
         self.a_info.configure(text=f"{len(liste)} Ausgabe(n) · Summe {euro(sum(a['betrag'] for a in liste))}"
                                    + (f" · {ohne} ohne Beleg (rot)" if ohne else ""))
 
@@ -2959,6 +5484,11 @@ class App(tk.Tk):
         aid = auswahl(self.a_tv)
         if aid is None:
             return messagebox.showinfo("Hinweis", "Bitte zuerst eine Ausgabe anklicken.", parent=self)
+        a = self.db.ausgabe(aid)
+        if "quelle" in a.keys() and a["quelle"] and getattr(self, "tab_fahrten", None) is not None:
+            self.f_jahr.set(a["datum"][:4])
+            self.nb.select(self.tab_fahrten)
+            return self.f_laden()
         if AusgabeDialog(self, self.db, self.db.ausgabe(aid)).zeigen():
             self.alles_laden()
 
@@ -2980,6 +5510,121 @@ class App(tk.Tk):
             self.db.loesche_ausgabe(aid)
             self.alles_laden()
 
+    # ---------- Briefe (3.21) ----------
+    def _tab_briefe(self):
+        t = ttk.Frame(self.nb, padding=10)
+        self.tab_briefe = t
+        self.nb.add(t, text="  Briefe  ")
+        f = self.leiste(t, [("+ Neuer Brief", self.b_neu, True), ("Öffnen / Bearbeiten", self.b_bearbeiten), ("|", None),
+                            ("PDF ansehen", self.b_pdf), ("✉ Brief senden", self.b_senden, True),
+                            ("Als versendet markieren", self.b_versendet), ("|", None),
+                            ("Vorlagen …", self.b_vorlagen), ("Brief löschen", self.b_loeschen)])
+        self.b_suche = tk.StringVar()
+        ttk.Entry(f, textvariable=self.b_suche, width=20).pack(side="right")
+        ttk.Label(f, text="Suche:").pack(side="right", padx=(10, 4))
+        self.b_suche.trace_add("write", lambda *a: self.b_laden())
+        rahmen, self.b_tv = baum(t, [("nr", "Brief-Nr.", 100, "center"), ("datum", "Datum", 90, "center"),
+                                     ("an", "Empfänger", 230, "w"), ("betreff", "Betreff", 320, "w"),
+                                     ("versendet", "Versendet", 90, "center")])
+        rahmen.pack(fill="both", expand=True)
+        self.b_tv.bind("<Double-1>", lambda e: self.b_bearbeiten())
+        ttk.Label(t, text="Briefe mit deinem Briefkopf (DIN 5008, passt in Fensterumschläge DIN lang). Als PDF drucken oder per Outlook "
+                          "senden. Vorlagen lassen sich unter „Vorlagen …“ ändern und ergänzen.", style="Info.TLabel").pack(anchor="w", pady=(8, 0))
+
+    def b_laden(self):
+        self.b_tv.delete(*self.b_tv.get_children())
+        for b in self.db.briefe(self.b_suche.get().strip()):
+            self.b_tv.insert("", "end", iid=str(b["id"]), values=(
+                b["nr"], datum_de(b["datum"]), (b["empfaenger"].splitlines() or [""])[0], b["betreff"],
+                datum_de(b["versendet_am"]) if b["versendet_am"] else ""))
+
+    def _b_gewaehlt(self):
+        bid = auswahl(self.b_tv)
+        if bid is None:
+            messagebox.showinfo("Hinweis", "Bitte zuerst einen Brief in der Liste anklicken.", parent=self)
+        return bid
+
+    def b_neu(self):
+        bid = BriefDialog(self, self.db).zeigen()
+        if bid:
+            self.alles_laden()
+            self.b_tv.selection_set(str(bid))
+            if messagebox.askyesno("Brief gespeichert", "Den Brief jetzt als PDF ansehen?", parent=self):
+                self._b_pdf_oeffnen(bid)
+
+    def b_bearbeiten(self):
+        bid = self._b_gewaehlt()
+        if bid and BriefDialog(self, self.db, self.db.brief(bid)).zeigen():
+            self.alles_laden()
+
+    def _b_pdf_oeffnen(self, bid):
+        try:
+            kern.oeffne_datei(self.db.dokument("brief", bid))
+        except Exception as ex:
+            fehler(self, ex)
+
+    def b_pdf(self):
+        bid = self._b_gewaehlt()
+        if bid:
+            self._b_pdf_oeffnen(bid)
+
+    def b_senden(self):
+        bid = self._b_gewaehlt()
+        if not bid:
+            return
+        try:
+            an, betreff, text = self.db.mail_texte_beleg("Brief", bid)
+            if not an:
+                return messagebox.showinfo("Keine E-Mail-Adresse", "Der Brief geht an keinen Kunden mit E-Mail-Adresse.\n"
+                                           "Bitte „PDF ansehen“ wählen, drucken und per Post schicken – danach „Als versendet markieren“.",
+                                           parent=self)
+            self.config(cursor="watch")
+            self.update()
+            anhang = self.db.dokument("brief", bid)
+            try:
+                von = self.db.mail_absender("Brief")
+            except Exception:
+                von = ""
+            ok, meldung = kern.sende_mit_outlook(an, betreff, text, [anhang], von)
+        except Exception as ex:
+            self.config(cursor="")
+            return fehler(self, ex)
+        self.config(cursor="")
+        if ok:
+            self.db.brief_versendet(bid)
+            hinweis = konto_hinweis(von, meldung)
+            messagebox.showinfo("Outlook", "Die E-Mail mit dem Brief als PDF ist in Outlook geöffnet.\nBitte prüfen und dort auf "
+                                           "„Senden“ klicken." + hinweis, parent=self)
+        elif messagebox.askyesno("Outlook nicht erreichbar", f"Outlook konnte nicht geöffnet werden:\n{meldung}\n\n"
+                                                            "Stattdessen dein Standard-Mailprogramm öffnen? Das PDF musst du dann selbst "
+                                                            "anhängen (der Ordner wird geöffnet).", parent=self):
+            kern.mailto_fallback(an, betreff, text, [anhang])
+        self.alles_laden()
+
+    def b_versendet(self):
+        bid = self._b_gewaehlt()
+        if bid:
+            try:
+                self.db.brief_versendet(bid)
+            except Exception as ex:
+                return fehler(self, ex)
+            self.alles_laden()
+
+    def b_vorlagen(self):
+        BriefvorlagenDialog(self, self.db).zeigen()
+
+    def b_loeschen(self):
+        bid = self._b_gewaehlt()
+        if not bid:
+            return
+        b = self.db.brief(bid)
+        if messagebox.askyesno("Löschen", f"Brief {b['nr']} „{b['betreff']}“ endgültig löschen?", parent=self):
+            try:
+                self.db.loesche_brief(bid)
+            except Exception as ex:
+                return fehler(self, ex)
+            self.alles_laden()
+
     # ---------- Übersicht ----------
     def _tab_uebersicht(self):
         t = ttk.Frame(self.nb, padding=10)
@@ -2994,7 +5639,20 @@ class App(tk.Tk):
         self.u_jahr_cb.bind("<<ComboboxSelected>>", lambda e: self.u_laden())
         ttk.Button(f, text="PDF zum Ausdrucken öffnen", style="Akzent.TButton",
                    command=lambda: kern.oeffne_datei(self.db.bericht_pdf(self.u_jahr.get()))).pack(side="left", padx=(0, 4))
-        ttk.Button(f, text="CSV für Excel / Steuerberatung …", command=self.u_csv).pack(side="left")
+        ttk.Button(f, text="CSV für Excel / Steuerberatung …", command=self.u_csv).pack(side="left", padx=(0, 4))
+        ttk.Button(f, text="Anlage EÜR (PDF)", command=lambda: kern.oeffne_datei(self.db.euer_pdf(self.u_jahr.get()))).pack(side="left")
+        if hasattr(self.db, "steuerberater_zip"):
+            def paket():
+                try:
+                    datei = self.db.steuerberater_zip(self.u_jahr.get())
+                except Exception as ex:
+                    return fehler(self, ex)
+                kern.oeffne_datei(datei.parent)
+                messagebox.showinfo("Steuerberatung", f"{datei.name} liegt im geöffneten Ordner.\n\nInhalt: DATEV-Buchungsstapel, "
+                                                      "Einnahmen/Ausgaben-Liste, Anlage EÜR, Fahrtenbuch, Rechnungs-PDFs und Belege.", parent=self)
+            ttk.Button(f, text="Paket für die Steuerberatung (ZIP)", command=paket).pack(side="left", padx=(4, 0))
+        if hasattr(self.db, "auswertung"):
+            ttk.Button(f, text="Auswertung …", command=lambda: AuswertungDialog(self, self.db, self.u_jahr.get())).pack(side="left", padx=(4, 0))
         kacheln = ttk.Frame(t)
         kacheln.pack(fill="x", pady=(4, 10))
         self.u_k = {}

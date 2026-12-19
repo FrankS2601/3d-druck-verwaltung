@@ -66,6 +66,23 @@ main{flex:1;min-height:0;padding:4px 20px 0;position:relative;overflow:hidden}
 .spule i{width:18px;height:18px;border-radius:50%;border:1px solid rgba(255,255,255,.35);flex:none}
 .spule.aktiv{border-color:var(--teal);color:var(--fg);box-shadow:0 0 0 1px var(--teal)}
 .spule.leer{opacity:.45}
+/* 3.32 */
+.dk .auftrag{font-size:14px;color:var(--teal);font-weight:600}
+.dk .phase{font-size:15px;color:var(--warn);font-weight:600}
+.dk .mitbild{display:flex;gap:12px;align-items:flex-start;min-width:0}
+.dk .mitbild>div{flex:1;min-width:0;display:flex;flex-direction:column;gap:8px}
+.dk .vorschau{width:76px;height:76px;flex:none;border-radius:10px;background:var(--panel2);object-fit:contain;border:1px solid var(--line)}
+.dk .knoepfe{display:flex;gap:8px;flex-wrap:wrap}
+.dk .knopf{font:inherit;font-size:13px;color:var(--fg);background:var(--panel2);border:1px solid var(--line);border-radius:999px;padding:4px 12px;cursor:pointer}
+.dk .kamera{width:100%;max-height:240px;object-fit:contain;border-radius:10px;background:#000}
+.dk .amsinfo{font-size:13px;color:var(--muted)}
+#dru.n3 .dk .vorschau,#dru.n4 .dk .vorschau{width:52px;height:52px}
+.dk>*{flex:none}
+.dk .mehr{display:none}
+#dru.n1 .dk .mehr{display:block}
+.dk .mehrhinweis{font-size:12px;margin-top:auto}
+.dk .kopf .knopf{margin-left:6px;padding:2px 10px}
+.spulen .amsinfo{align-self:center}
 /* 3–4 Drucker oder kleiner Bildschirm: knapper */
 #dru.n3 .dk .zusatz,#dru.n4 .dk .zusatz{display:none}
 #dru.n3 .dk .proz,#dru.n4 .dk .proz{font-size:32px}
@@ -152,6 +169,43 @@ input{-webkit-user-select:text;user-select:text}
   .adr{font-size:21px}.diagramm{height:150px}
   nav{padding:12px 24px 18px}nav button{height:70px;font-size:22px}
 }
+/* 3.48: Detailfenster (Kachel antippen) */
+.kachel[data-detail]{cursor:pointer;position:relative}
+.kachel[data-detail]:active{border-color:var(--teal)}
+.kachel[data-detail]::after{content:"›";position:absolute;top:8px;right:12px;color:var(--muted);font-size:20px;line-height:1;opacity:.7}
+#detail{position:fixed;inset:0;z-index:7;background:rgba(5,12,15,.72);display:flex;align-items:center;justify-content:center;padding:18px}
+#detail .fenster{background:var(--panel);border:1px solid var(--line);border-radius:18px;width:min(900px,100%);max-height:100%;display:flex;flex-direction:column;overflow:hidden;box-shadow:0 20px 60px rgba(0,0,0,.5)}
+#detail .dkopf{display:flex;align-items:center;gap:12px;padding:14px 16px 10px 20px;border-bottom:1px solid var(--line)}
+#detail .dkopf b{font-size:22px;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#detail .zu{flex:none;width:52px;height:52px;border-radius:14px;border:1px solid var(--line);background:var(--panel2);color:var(--fg);font:inherit;font-size:24px;cursor:inherit}
+#detail .inhalt{padding:12px 20px 18px;overflow-y:auto;-webkit-overflow-scrolling:touch;touch-action:pan-y}
+#detail .dfuss{display:flex;gap:10px;align-items:center;padding:10px 20px 14px;border-top:1px solid var(--line)}
+#detail .dfuss button{height:50px;padding:0 18px;border-radius:12px;border:0;background:var(--teal);color:#062022;font:inherit;font-size:17px;font-weight:700;cursor:inherit}
+#detail .dfuss button:disabled{opacity:.6}
+#detail .dfuss small{color:var(--muted);font-size:14px;flex:1}
+#detail h4{margin:16px 0 6px;font-size:13px;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.6px}
+#detail h4:first-child{margin-top:4px}
+#detail .werte{display:grid;grid-template-columns:auto minmax(0,1fr);gap:6px 18px;font-size:17px}
+#detail .werte span{color:var(--muted)}
+#detail .werte b{font-weight:600;overflow-wrap:anywhere}
+#detail .ok{color:var(--ok)} #detail .warn{color:var(--warn)} #detail .bad{color:var(--bad)}
+#detail table{width:100%;border-collapse:collapse;font-size:15px}
+#detail th{text-align:left;color:var(--muted);font-weight:600;font-size:13px;padding:4px 8px 6px 0;border-bottom:1px solid var(--line)}
+#detail td{padding:6px 8px 6px 0;border-bottom:1px solid var(--line);vertical-align:top;overflow-wrap:anywhere}
+#detail .r{text-align:right;white-space:nowrap}
+#detail tr.w td{color:var(--warn)}
+#detail p{margin:10px 0 0;font-size:15px;color:var(--muted);line-height:1.4}
+#detail ul.p{margin:4px 0 0;padding-left:20px;font-size:15px;line-height:1.5}
+#detail .bz{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr) auto;gap:6px 12px;align-items:center;font-size:15px}
+#detail .bz i{display:block;height:10px;border-radius:5px;background:var(--panel2);overflow:hidden}
+#detail .bz i em{display:block;height:100%;background:var(--teal)}
+#detail svg{width:100%;height:170px;display:block}
+#detail .leer{padding:6px 0}
+#detail .lade{color:var(--muted);font-size:16px;padding:18px 0}
+#vollbild{position:fixed;inset:0;z-index:7;background:#000;display:flex;align-items:center;justify-content:center}
+#vollbild img{max-width:100%;max-height:100%;object-fit:contain}
+#vollbild .vbinfo{position:absolute;left:0;right:0;bottom:0;padding:10px 16px;color:#E8F1F3;font-size:15px;background:linear-gradient(transparent,rgba(0,0,0,.7));display:flex;justify-content:space-between}
+.dk .kamera{cursor:inherit}
 </style>
 </head>
 <body>
@@ -167,25 +221,25 @@ input{-webkit-user-select:text;user-select:text}
 <div id="info" hidden></div>
 <main>
   <section class="seite" id="sys">
-    <div class="kachel" id="k_server"><h3>Server</h3><div class="w">läuft</div><div class="u" id="srv_u"></div></div>
-    <div class="kachel" id="k_sich"><h3>OneDrive-Sicherung</h3><div class="w" id="sich_w">–</div><div class="u" id="sich_u"></div></div>
-    <div class="kachel" id="k_temp"><h3>Temperatur</h3><div class="w num" id="temp_w">–</div><div class="u" id="temp_u"></div></div>
-    <div class="kachel" id="k_strom"><h3>Stromversorgung</h3><div class="w" id="strom_w">–</div><div class="u" id="strom_u"></div></div>
-    <div class="kachel breit2" id="k_adr"><h3>Adressen für PC und iPad</h3><div class="adr" id="adr"></div></div>
-    <div class="kachel" id="k_speicher"><h3>Speicher frei</h3><div class="w num" id="sp_w">–</div><div class="balken"><i id="sp_b"></i></div><div class="u" id="sp_u"></div></div>
-    <div class="kachel" id="k_ram"><h3>Arbeitsspeicher</h3><div class="w num" id="ram_w">–</div><div class="balken"><i id="ram_b"></i></div><div class="u" id="ram_u"></div></div>
-    <div class="kachel breit4" id="k_akt"><h3>Letzte Aktivität</h3><ul class="liste" id="akt"></ul></div>
+    <div class="kachel" id="k_server" data-detail="server"><h3>Server</h3><div class="w">läuft</div><div class="u" id="srv_u"></div></div>
+    <div class="kachel" id="k_sich" data-detail="sicherung"><h3>OneDrive-Sicherung</h3><div class="w" id="sich_w">–</div><div class="u" id="sich_u"></div></div>
+    <div class="kachel" id="k_temp" data-detail="temp"><h3>Temperatur</h3><div class="w num" id="temp_w">–</div><div class="u" id="temp_u"></div></div>
+    <div class="kachel" id="k_strom" data-detail="strom"><h3>Stromversorgung</h3><div class="w" id="strom_w">–</div><div class="u" id="strom_u"></div></div>
+    <div class="kachel breit2" id="k_adr" data-detail="server"><h3>Adressen für PC und iPad</h3><div class="adr" id="adr"></div></div>
+    <div class="kachel" id="k_speicher" data-detail="speicher"><h3>Speicher frei</h3><div class="w num" id="sp_w">–</div><div class="balken"><i id="sp_b"></i></div><div class="u" id="sp_u"></div></div>
+    <div class="kachel" id="k_ram" data-detail="ram"><h3>Arbeitsspeicher</h3><div class="w num" id="ram_w">–</div><div class="balken"><i id="ram_b"></i></div><div class="u" id="ram_u"></div></div>
+    <div class="kachel breit4" id="k_akt" data-detail="akt"><h3>Letzte Aktivität</h3><ul class="liste" id="akt"></ul></div>
   </section>
   <section class="seite" id="dru" hidden></section>
   <section class="seite" id="ges" hidden>
-    <div class="kachel" id="g_offen"><h3>Offene Rechnungen</h3><div class="w num" id="g_offen_w">–</div><div class="u" id="g_offen_u"></div></div>
-    <div class="kachel" id="g_ueber"><h3>Überfällig</h3><div class="w num" id="g_ueber_w">–</div><div class="u" id="g_ueber_u"></div></div>
-    <div class="kachel" id="g_monat"><h3 id="g_monat_h">Eingang Monat</h3><div class="w num" id="g_monat_w">–</div><div class="u" id="g_monat_u"></div></div>
-    <div class="kachel" id="g_jahr"><h3 id="g_jahr_h">Eingang Jahr</h3><div class="w num" id="g_jahr_w">–</div><div class="u" id="g_jahr_u"></div></div>
-    <div class="kachel breit2"><h3>Zahlungseingänge – letzte 6 Monate</h3><div class="diagramm" id="verlauf"></div></div>
-    <div class="kachel" id="g_ang"><h3>Offene Angebote</h3><div class="w num" id="g_ang_w">–</div><div class="u" id="g_ang_u"></div></div>
-    <div class="kachel" id="g_todo"><h3>Zu erledigen</h3><div class="w num" id="g_todo_w">–</div><div class="u" id="g_todo_u"></div></div>
-    <div class="kachel breit4"><h3>Material unter Mindestbestand</h3><ul class="liste" id="mat"></ul></div>
+    <div class="kachel" id="g_offen" data-detail="offen"><h3>Offene Rechnungen</h3><div class="w num" id="g_offen_w">–</div><div class="u" id="g_offen_u"></div></div>
+    <div class="kachel" id="g_ueber" data-detail="ueber"><h3>Überfällig</h3><div class="w num" id="g_ueber_w">–</div><div class="u" id="g_ueber_u"></div></div>
+    <div class="kachel" id="g_monat" data-detail="monat"><h3 id="g_monat_h">Eingang Monat</h3><div class="w num" id="g_monat_w">–</div><div class="u" id="g_monat_u"></div></div>
+    <div class="kachel" id="g_jahr" data-detail="jahr"><h3 id="g_jahr_h">Eingang Jahr</h3><div class="w num" id="g_jahr_w">–</div><div class="u" id="g_jahr_u"></div></div>
+    <div class="kachel breit2" data-detail="jahr"><h3>Zahlungseingänge – letzte 6 Monate</h3><div class="diagramm" id="verlauf"></div></div>
+    <div class="kachel" id="g_ang" data-detail="ang"><h3>Offene Angebote</h3><div class="w num" id="g_ang_w">–</div><div class="u" id="g_ang_u"></div></div>
+    <div class="kachel" id="g_todo" data-detail="todo"><h3>Zu erledigen</h3><div class="w num" id="g_todo_w">–</div><div class="u" id="g_todo_u"></div></div>
+    <div class="kachel breit4" data-detail="mat"><h3>Material unter Mindestbestand</h3><ul class="liste" id="mat"></ul></div>
   </section>
 </main>
 <nav>
@@ -196,6 +250,12 @@ input{-webkit-user-select:text;user-select:text}
 </nav>
 <div id="offline" hidden><div><b>Server antwortet nicht</b><span id="off_u">Neuer Versuch alle 15 Sekunden …</span></div></div>
 <div id="dunkel" hidden></div>
+<div id="vollbild" hidden><img id="vb_img" alt="Livebild"><div class="vbinfo"><b id="vb_name"></b><span>Antippen = schließen</span></div></div>
+<div id="detail" hidden><div class="fenster" role="dialog" aria-modal="true" aria-labelledby="d_titel">
+  <div class="dkopf"><b id="d_titel"></b><button class="zu" id="d_zu" aria-label="Schließen">✕</button></div>
+  <div class="inhalt" id="d_inhalt"></div>
+  <div class="dfuss" id="d_fuss" hidden><button id="d_knopf"></button><small id="d_meldung"></small></div>
+</div></div>
 <div id="login" hidden>
   <form id="lf" autocomplete="on">
     <b>Statusanzeige</b>
@@ -245,6 +305,7 @@ function zeige(s, vonHand) {
   requestAnimationFrame(kuerzen);
   clearTimeout(zurueck);
   if (vonHand) angetippt = Date.now();
+  if (!vonHand && typeof detailSchliessen === "function" && !$("#detail").hidden) detailSchliessen();
   // nach 2 Minuten zurück zur Startseite (Geschäftszahlen nicht dauerhaft offen stehen lassen)
   if (s !== startseite()) zurueck = setTimeout(() => zeige(startseite()), 120000);
 }
@@ -313,6 +374,7 @@ function setPunkt(k, t) { const p = $("#punkt"); p.className = "punkt" + (k === 
 
 function zeichne(d) {
   const ansicht = d.ansicht || { am_pi: true, geschaeft: true };
+  lichtErlaubt = !!(ansicht.am_pi || ansicht.licht);
   txt("#unter", (ansicht.am_pi || !ansicht.benutzer ? [d.inhaber, d.name, "Version " + d.version] : [d.inhaber, "angemeldet: " + ansicht.benutzer]).filter(Boolean).join(" · "));
   // Geschäftszahlen gibt es nur für den Inhaber
   $("#b_ges").hidden = !d.geschaeft;
@@ -324,9 +386,10 @@ function zeichne(d) {
   if (d.temperatur != null && d.temperatur >= 80) w.push(`Der Pi ist sehr heiß (${zahl(d.temperatur, 1)} °C) – Lüftung/Gehäuse prüfen.`);
   (d.drucker || []).forEach(p => {
     if (p.status === "FAILED") w.push(`${p.name}: Druck abgebrochen.`);
-    else if (p.fehlercodes?.length) w.push(`${p.name}: Der Drucker meldet einen Fehler (${p.fehlercodes[0]}) – Details am Drucker bzw. in Bambu Handy.`);
+    else if (p.fehlercodes?.length) w.push(`${p.name}: Der Drucker meldet einen Fehler (${p.fehlercodes[0]}) – Details am Drucker bzw. in der Hersteller-App.`);
     else if (p.status === "PAUSE") w.push(`${p.name}: Druck pausiert.`);
   });
+  naechste = d.naechste || {};
   zeichneDrucker(d.drucker || []);
   $("#warn").hidden = !w.length; $("#warn").textContent = w.join("  ·  ");
   if (!zeichne.einmal) { zeichne.einmal = true; if (startseite() !== seite) zeige(startseite()); }
@@ -420,6 +483,8 @@ function kuerzen() {
 addEventListener("resize", kuerzen);
 /* Drucker */
 function zeichneDrucker(liste) {
+  letzteListe = liste;
+  for (const [name, img] of kamImgs) if (!kameraAn.has(name) || !liste.some(p => p.name === name)) { kameraStoppen(img); kamImgs.delete(name); }
   hatDrucker = liste.length > 0;
   $("#b_dru").hidden = !hatDrucker;
   const vorher = druckLaeuft;
@@ -435,16 +500,25 @@ function zeichneDrucker(liste) {
     ? `${fertig[0].name}: Druck fertig um ${uhr(fertig[0])}${fertig[0].datei ? " (" + fertig[0].datei + ")" : ""} – Druckplatte abnehmen.`
     : `Fertig: ${fertig.map(p => `${p.name} (${uhr(p)})`).join(", ")} – Druckplatten abnehmen.`;
   const box = $("#dru");
-  box.className = "seite n" + Math.min(4, Math.max(1, liste.length));
+  // 3.33: Detailansicht – ein Drucker groß (Antippen der Kachel), nach 3 Minuten ohne Berührung zurück
+  if (detail && (Date.now() - angetippt > 180000 || !liste.some(p => p.name === detail))) detail = null;
+  const zeigen = detail ? liste.filter(p => p.name === detail) : liste;
+  box.className = "seite n" + Math.min(4, Math.max(1, zeigen.length));
   box.textContent = "";
-  liste.forEach(p => {
+  zeigen.forEach(p => {
+    const nr = liste.indexOf(p);
     const k = document.createElement("div");
     const art = !p.verbunden ? "aus" : p.status === "RUNNING" || p.status === "PREPARE" ? "druckt" : p.status === "FINISH" ? "fertig"
       : p.status === "PAUSE" ? "pause" : p.status === "FAILED" || p.fehlercodes?.length ? "fehler" : "bereit";
     k.className = "kachel dk " + art;
+    if (liste.length > 1) {
+      k.style.cursor = "pointer";
+      k.onclick = async () => { angetippt = Date.now(); if (await nurGeweckt()) return; detail = detail ? null : p.name; zeichneDrucker(liste); };
+    }
     const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
     const kopf = el("div", "kopf"); kopf.append(el("b", null, p.name), el("span", "pill", !p.verbunden && p.fehler ? (p.fehler.includes("Code") || p.fehler.includes("Zugangscode") ? "Zugangscode falsch" : "aus") : p.status_text));
     k.append(kopf);
+    if (p.auftrag) k.append(el("div", "auftrag", "für " + p.auftrag));
     if (!p.verbunden) {
       k.append(el("div", "meldung", p.fehler && !p.fehler.includes("erreichbar") ? p.fehler : "Drucker ist aus oder nicht im Netzwerk."));
       box.append(k); return;
@@ -459,16 +533,44 @@ function zeichneDrucker(liste) {
         rest.textContent = p.rest_min < 1 ? "gleich fertig " : `noch ${p.rest_min >= 60 ? Math.floor(p.rest_min / 60) + " Std. " : ""}${p.rest_min % 60} Min. `;
         rest.append(el("small", null, `· fertig um ${ende.toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" })}`));
       }
-      gross.append(rest); k.append(gross);
+      gross.append(rest);
+      // 3.32: Vorschaubild des Drucks links, Zahlen rechts
+      const reihe = el("div", "mitbild"), rechts = el("div");
+      if (p.vorschau) {
+        const img = el("img", "vorschau"); img.alt = ""; img.src = `/api/drucker/${nr}/vorschau.png?d=${encodeURIComponent(p.datei || "")}`;
+        img.onerror = () => img.remove(); reihe.append(img);
+      }
+      rechts.append(gross);
+      if (p.phase) rechts.append(el("div", "phase", p.phase));
+      reihe.append(rechts); k.append(reihe);
       const fb = el("div", "fbalken"); const fi = el("i"); fi.style.width = Math.max(0, Math.min(100, p.prozent || 0)) + "%"; fb.append(fi); k.append(fb);
       const z1 = el("div", "zeile"); z1.textContent = (p.datei || "") + (p.schichten ? `  ·  Schicht ${p.schicht}/${p.schichten}` : ""); k.append(z1);
+      if (p.druck_gramm) {
+        const zg = el("div", "zeile mehr");
+        zg.textContent = `Druck: ${zahl(p.druck_gramm)} g` + ((p.druck_filamente || []).length > 1 ? "  ·  " + p.druck_filamente.map(f => `${f.typ} ${zahl(f.gramm)} g`).join(", ") : "");
+        k.append(zg);
+      }
     } else {
       k.append(el("div", "meldung", "Bereit – kein Druck aktiv."));
     }
+    // 3.48: nächster Auftrag aus der Warteschlange
+    const nx = naechste[p.name];
+    if (nx) k.append(el("div", "zeile mehr", `Als Nächstes: ${nx.label}${nx.inhalt ? " – " + nx.inhalt : ""}${nx.stunden ? ` (ca. ${zahl(nx.stunden, 1)} Std.)` : ""}${nx.anzahl > 1 ? ` · danach ${nx.anzahl - 1} weitere` : ""}`));
     const z2 = el("div", "zeile zusatz num");
     z2.textContent = `Düse ${p.duese != null ? Math.round(p.duese) : "–"}/${p.duese_ziel != null ? Math.round(p.duese_ziel) : "–"} °C  ·  Bett ${p.bett != null ? Math.round(p.bett) : "–"}/${p.bett_ziel != null ? Math.round(p.bett_ziel) : "–"} °C`;
     k.append(z2);
-    if (p.fehlercodes?.length) k.append(el("div", "meldung", `Fehler am Drucker: ${p.fehlercodes.join(", ")}`));
+    // 3.32: Tempo, Lüfter, Düse, Licht, WLAN, SD-Karte
+    const lf = p.luefter || {}, teile = [];
+    if (p.tempo) teile.push(p.tempo);
+    if (lf.bauteil != null || lf.hilfs != null || lf.gehaeuse != null)
+      teile.push("Lüfter " + [lf.bauteil, lf.hilfs, lf.gehaeuse].map(v => v == null ? "–" : v + " %").join(" / "));
+    if (p.duese_info) teile.push("Düse " + p.duese_info);
+    if (p.licht != null) teile.push(p.licht ? "Licht an" : "Licht aus");
+    if (p.wlan) teile.push("WLAN " + p.wlan);
+    if (p.sd === false) teile.push("keine SD-Karte");
+    if (teile.length) { const z3 = el("div", "zeile mehr"); z3.textContent = teile.join("  ·  "); z3.title = "Lüfter: Bauteil / Hilfs / Gehäuse"; k.append(z3); }
+    if (p.fehler_texte?.length) p.fehler_texte.forEach(f => k.append(el("div", "meldung", f.text ? `${f.text} (${f.code})` : `Fehler am Drucker: ${f.code} – Details am Drucker bzw. in der Hersteller-App`)));
+    else if (p.fehlercodes?.length) k.append(el("div", "meldung", `Fehler am Drucker: ${p.fehlercodes.join(", ")}`));
     if (p.faecher?.length) {
       const sp = el("div", "spulen");
       p.faecher.forEach(f => {
@@ -479,9 +581,198 @@ function zeichneDrucker(liste) {
       });
       k.append(sp);
     }
+    // 3.32: AMS-Luftfeuchte und -Temperatur
+    const ai = (p.ams || []).filter(a => a.feuchte_stufe != null || a.feuchte != null || a.temp != null);
+    const amsZiel = k.querySelector(".spulen") || k;
+    if (ai.length) amsZiel.append(el("span", "amsinfo", ai.map(a => `AMS${ai.length > 1 ? " " + a.nr : ""}: ` + [a.feuchte != null ? `Feuchte ${a.feuchte} %` : a.feuchte_stufe != null ? `Feuchte-Stufe ${a.feuchte_stufe}/5` : "", a.temp != null ? `${zahl(a.temp)} °C` : ""].filter(Boolean).join(" · ")).join("   ")));
+    // 3.32: Kamerabild auf Knopfdruck
+    if (p.kamera) {
+      const kn = kopf, b = el("button", "knopf", kameraAn.has(p.name) ? "Kamera aus" : "Kamera");
+      b.onclick = ev => { ev.stopPropagation(); angetippt = Date.now(); kameraAn.has(p.name) ? kameraAn.delete(p.name) : kameraAn.add(p.name); zeichneDrucker(liste); };
+      kn.insertBefore(b, kn.querySelector(".pill"));
+    }
+    // 3.35: Lichtschalter (Kammerlicht) – am Pi für jeden, auf dem iPad mit Recht „Material“ oder „Einstellungen“
+    if (p.licht != null && (AM_PI || lichtErlaubt)) {
+      const lb = el("button", "knopf", p.licht ? "Licht aus" : "Licht an");
+      lb.onclick = async ev => {
+        ev.stopPropagation(); angetippt = Date.now(); lb.disabled = true;
+        try {
+          const r = await fetch("/api/anzeige/licht", { method: "POST", headers: { "Content-Type": "application/json" }, credentials: "same-origin",
+                                                        body: JSON.stringify({ nr, an: !p.licht }) });
+          if (!r.ok) throw new Error((await r.json().catch(() => ({}))).fehler || "Fehler");
+          p.licht = !p.licht; zeichneDrucker(liste); setTimeout(laden, 2500);
+        } catch (e) { lb.textContent = "Licht: " + e.message; setTimeout(() => zeichneDrucker(liste), 3000); }
+      };
+      kopf.insertBefore(lb, kopf.querySelector(".pill"));
+    }
+    // 3.49: Livebild – das <img> bleibt beim Neuzeichnen erhalten, damit der Strom nicht alle 15 s neu startet
+    if (kameraAn.has(p.name)) {
+      let img = kamImgs.get(p.name);
+      if (!img) {
+        img = el("img", "kamera"); img.alt = "Livebild " + p.name; img.dataset.nr = nr;
+        img.onclick = ev => { ev.stopPropagation(); angetippt = Date.now(); vollbild(nr, p.name); };
+        kameraStarten(img, nr);
+        kamImgs.set(p.name, img);
+      }
+      if (img.dataset.kaputt) k.insertBefore(el("div", "meldung", "Kamera nicht erreichbar – am Drucker „LAN-Liveview“ einschalten."), kopf.nextSibling);
+      else k.insertBefore(img, kopf.nextSibling);      // Kamerabild oben, der Rest rückt nach unten
+    }
+    if (kameraAn.has(p.name) && !kamImgs.get(p.name)?.dataset.kaputt) k.append(el("div", "zeile mehrhinweis", kamImgs.get(p.name)?.dataset.still ? "Kamera: Standbild alle 5 s (Livebild nicht verfügbar)" : "Livebild · Bild antippen = groß"));
+    if (detail && liste.length > 1) k.append(el("div", "zeile", "Antippen = zurück zu allen Druckern"));
+    else if (liste.length > 1) k.append(el("div", "zeile mehrhinweis", "Antippen für Details"));
     box.append(k);
   });
 }
+
+/* ---------- 3.48: Detailfenster – Kachel antippen ---------- */
+let detailK = null, detailZu = null;
+const mk = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+function detailSchliessen() { $("#detail").hidden = true; detailK = null; clearTimeout(detailZu); }
+function detailTimer() { clearTimeout(detailZu); detailZu = setTimeout(detailSchliessen, 30000); }
+$("#d_zu").onclick = e => { e.stopPropagation(); detailSchliessen(); };
+$("#detail").addEventListener("click", e => { if (e.target.id === "detail") detailSchliessen(); });
+$("#detail").addEventListener("pointerdown", () => { angetippt = Date.now(); detailTimer(); });
+$("#detail").addEventListener("scroll", detailTimer, true);
+async function nurGeweckt() {
+  // Am Pi: war der Bildschirm dunkel, schaltet ihn das Antippen nur ein – dann kein Detailfenster öffnen
+  if (!AM_PI) return false;
+  try { const j = await (await fetch("/api/anzeige/licht-zustand", { cache: "no-store" })).json(); return j.zustand === "an" && j.vor_s != null && j.vor_s < 2.5; }
+  catch { return false; }
+}
+document.addEventListener("click", async e => {
+  const k = e.target.closest(".kachel[data-detail]");
+  if (!k || e.target.closest("button") || !$("#detail").hidden) return;
+  angetippt = Date.now();
+  if (await nurGeweckt()) return;
+  detailOeffnen(k.dataset.detail);
+});
+async function detailOeffnen(k) {
+  detailK = k; detailTimer();
+  $("#detail").hidden = false; $("#d_titel").textContent = "";
+  $("#d_inhalt").textContent = ""; $("#d_inhalt").append(mk("div", "lade", "Wird geladen …")); $("#d_fuss").hidden = true;
+  let d;
+  try {
+    const r = await fetch("/api/anzeige/detail?k=" + encodeURIComponent(k), { cache: "no-store", credentials: "same-origin" });
+    d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(d.fehler || "Details konnten nicht geladen werden.");
+  } catch (ex) { if (detailK === k) { $("#d_inhalt").textContent = ""; $("#d_inhalt").append(mk("p", "bad", ex.message)); } return; }
+  if (detailK !== k) return;
+  $("#d_titel").textContent = d.titel || "";
+  const box = $("#d_inhalt"); box.textContent = ""; box.scrollTop = 0;
+  (d.abschnitte || []).forEach(a => box.append(abschnitt(a)));
+  const f = $("#d_fuss");
+  if (d.knopf) {
+    f.hidden = false; $("#d_knopf").textContent = d.knopf.text; $("#d_knopf").disabled = false; $("#d_meldung").textContent = "";
+    $("#d_knopf").onclick = async ev => {
+      ev.stopPropagation(); $("#d_knopf").disabled = true;
+      try {
+        const r = await fetch("/api/anzeige/" + d.knopf.aktion, { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: "{}" });
+        const j = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(j.fehler || "Fehler");
+        $("#d_meldung").textContent = j.meldung || "OK";
+      } catch (ex) { $("#d_meldung").textContent = ex.message; $("#d_knopf").disabled = false; }
+    };
+  }
+}
+function abschnitt(a) {
+  const frag = document.createDocumentFragment();
+  if (a.t === "titel") { frag.append(mk("h4", null, a.text)); return frag; }
+  if (a.t === "text") { frag.append(mk("p", a.klasse || null, a.text)); return frag; }
+  if (a.t === "werte") {
+    const g = mk("div", "werte");
+    (a.zeilen || []).forEach(([l, w, k]) => { g.append(mk("span", null, l), mk("b", k || null, w)); });
+    frag.append(g); return frag;
+  }
+  if (a.t === "punkte") { const ul = mk("ul", "p"); (a.zeilen || []).forEach(z => ul.append(mk("li", null, z))); frag.append(ul); return frag; }
+  if (a.t === "tabelle") {
+    if (!(a.zeilen || []).length) { frag.append(mk("div", "leer", a.leer || "Keine Einträge.")); return frag; }
+    const t = mk("table"), kopf = mk("tr"); const rechts = new Set(a.rechts || []);
+    (a.kopf || []).forEach((h, i) => { const th = mk("th", rechts.has(i) ? "r" : null, h); kopf.append(th); });
+    t.append(kopf);
+    a.zeilen.forEach(z => {
+      const tr = mk("tr", a.warn_wenn && z.join(" ").includes(a.warn_wenn) ? "w" : null);
+      z.forEach((c, i) => tr.append(mk("td", rechts.has(i) ? "r" : null, c)));
+      t.append(tr);
+    });
+    frag.append(t); return frag;
+  }
+  if (a.t === "balken") {
+    const g = mk("div", "bz");
+    (a.zeilen || []).forEach(([n, proz, text]) => { const i = mk("i"), em = mk("em"); em.style.width = Math.max(0, Math.min(100, proz)) + "%"; i.append(em); g.append(mk("span", null, n), i, mk("b", "r", text)); });
+    frag.append(g); return frag;
+  }
+  if (a.t === "verlauf" || a.t === "saeulen") {
+    const pk = a.punkte || [];
+    if (pk.length < 2 && a.t === "verlauf") { frag.append(mk("div", "leer", "Noch zu wenige Messwerte – der Verlauf füllt sich alle 5 Minuten (seit Serverstart).")); return frag; }
+    frag.append(diagramm(pk, a.t === "saeulen", a.einheit || "")); return frag;
+  }
+  return frag;
+}
+function diagramm(pk, saeulen, einheit) {
+  const NS = "http://www.w3.org/2000/svg", W = 860, H = 170, L = 8, U = 22, O = 18;
+  const svg = document.createElementNS(NS, "svg"); svg.setAttribute("viewBox", `0 0 ${W} ${H}`); svg.setAttribute("preserveAspectRatio", "none");
+  const werte = pk.map(p => p[1]); let min = saeulen ? 0 : Math.min(...werte), max = Math.max(...werte);
+  if (max === min) { max += 1; min = saeulen ? 0 : min - 1; }
+  const y = v => O + (H - O - U) * (1 - (v - min) / (max - min));
+  const n = pk.length, schritt = (W - 2 * L) / Math.max(1, saeulen ? n : n - 1);
+  const el = (t, at, text) => { const e = document.createElementNS(NS, t); for (const k in at) e.setAttribute(k, at[k]); if (text != null) e.textContent = text; svg.append(e); return e; };
+  const jede = Math.ceil(n / 8);
+  if (saeulen) {
+    pk.forEach(([l, v], i) => {
+      const x = L + i * schritt + schritt * 0.15, b = schritt * 0.7;
+      el("rect", { x, y: y(v), width: b, height: Math.max(1, H - U - y(v)), rx: 4, fill: "#3FB8AF" });
+      el("text", { x: x + b / 2, y: H - 6, "text-anchor": "middle", "font-size": 13, fill: "#8FA6AE" }, l);
+      if (v) el("text", { x: x + b / 2, y: y(v) - 4, "text-anchor": "middle", "font-size": 12, fill: "#E8F1F3" }, EUR0.format(v));
+    });
+  } else {
+    const pts = pk.map(([, v], i) => `${L + i * schritt},${y(v)}`).join(" ");
+    el("polyline", { points: pts, fill: "none", stroke: "#3FB8AF", "stroke-width": 3, "stroke-linejoin": "round", "vector-effect": "non-scaling-stroke" });
+    pk.forEach(([l], i) => { if (i % jede === 0 || i === n - 1) el("text", { x: L + i * schritt, y: H - 6, "text-anchor": i === 0 ? "start" : i === n - 1 ? "end" : "middle", "font-size": 13, fill: "#8FA6AE" }, l); });
+    const iMax = werte.indexOf(Math.max(...werte));
+    el("text", { x: Math.min(W - 60, Math.max(40, L + iMax * schritt)), y: y(werte[iMax]) - 5, "text-anchor": "middle", "font-size": 13, fill: "#E8F1F3" }, `max ${zahl(werte[iMax], 1)} ${einheit}`);
+    el("text", { x: W - L, y: 13, "text-anchor": "end", "font-size": 13, fill: "#E8F1F3" }, `jetzt ${zahl(werte[n - 1], 1)} ${einheit}`);
+  }
+  return svg;
+}
+let detail = null, lichtErlaubt = false, naechste = {}, letzteListe = [], letzteBeruehrung = Date.now();
+const kameraAn = new Set(), kamImgs = new Map();
+/* 3.49: Livebild (MJPEG vom Pi). Klappt es nicht, Standbild alle 5 Sekunden wie bisher. */
+function kameraStarten(img, nr) {
+  delete img.dataset.still; delete img.dataset.kaputt;
+  img.dataset.seit = Date.now();
+  img.onerror = () => {
+    if (!img.dataset.still) { img.dataset.still = "1"; img.src = `/api/drucker/${nr}/kamera.jpg?t=${Date.now()}`; zeichneDrucker(letzteListe); }
+    else { img.dataset.kaputt = "1"; zeichneDrucker(letzteListe); }
+  };
+  img.src = `/api/drucker/${nr}/live.mjpg?t=${Date.now()}`;
+}
+function kameraStoppen(img) { img.onerror = null; img.removeAttribute("src"); img.src = "data:,"; }
+function kamerasAus() {
+  if (!kameraAn.size && $("#vollbild").hidden) return;
+  kameraAn.clear(); vollbildZu(); zeichneDrucker(letzteListe);
+}
+document.addEventListener("pointerdown", () => { letzteBeruehrung = Date.now(); }, true);
+setInterval(() => {
+  // Standbilder auffrischen; Livebild nach 9 Minuten neu verbinden (der Pi beendet den Strom nach 10 Minuten)
+  document.querySelectorAll("img.kamera[data-still]").forEach(img => { img.src = `/api/drucker/${img.dataset.nr}/kamera.jpg?t=${Date.now()}`; });
+  for (const img of kamImgs.values()) if (img.dataset.seit && !img.dataset.still && Date.now() - img.dataset.seit > 540000) kameraStarten(img, img.dataset.nr);
+  const vb = $("#vb_img");
+  if (!$("#vollbild").hidden && !vb.dataset.still && Date.now() - vb.dataset.seit > 540000) vollbild(vb.dataset.nr, $("#vb_name").textContent);
+  // 3 Minuten ohne Berührung (oder Bildschirm dunkel/iPad im Hintergrund): Kamera aus – schont Pi, WLAN und Drucker
+  if (Date.now() - letzteBeruehrung > 180000 || document.hidden) kamerasAus();
+}, 5000);
+document.addEventListener("visibilitychange", () => { if (document.hidden) kamerasAus(); });
+/* Vollbild */
+function vollbild(nr, name) {
+  const v = $("#vollbild"), img = $("#vb_img");
+  $("#vb_name").textContent = name; img.dataset.nr = nr; v.hidden = false;
+  kameraStarten(img, nr);
+  img.onerror = () => { if (!img.dataset.still) { img.dataset.still = "1"; vbStill(); } };
+}
+let vbT = null;
+function vbStill() { clearInterval(vbT); const img = $("#vb_img"); const neu = () => { img.src = `/api/drucker/${img.dataset.nr}/kamera.jpg?t=${Date.now()}`; }; neu(); vbT = setInterval(neu, 5000); }
+function vollbildZu() { clearInterval(vbT); $("#vollbild").hidden = true; kameraStoppen($("#vb_img")); delete $("#vb_img").dataset.seit; }
+$("#vollbild").addEventListener("click", e => { e.stopPropagation(); vollbildZu(); });
 laden();
 // alle 15 Sekunden neu laden – auf dem iPad nur, solange die Seite vorne ist
 setInterval(() => { if (AM_PI || !document.hidden) laden(); }, 15000);

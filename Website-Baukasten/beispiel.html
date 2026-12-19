@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>3D-Druck – Anfrage und Galerie (Beispiel)</title>
+<!--
+  Beispielseite aus dem Website-Baukasten der 3D-Druck-Verwaltung.
+  Übernimm den Block „ANFRAGEFORMULAR“ und/oder „GALERIE“ in deine eigene Seite. Die Seite muss im selben Ordner
+  liegen wie anfrage.php und der Ordner galerie/ – sonst die Pfade anpassen.
+  Impressum und Datenschutzerklärung deiner Website erstellst du selbst.
+-->
+<style>
+  :root{color-scheme:light dark;--bg:#fff;--ink:#16191c;--mute:#5b646c;--line:#d8dde1;--feld:#f4f6f7;--akzent:#1f6f8b}
+  @media (prefers-color-scheme:dark){:root{--bg:#121416;--ink:#eceef0;--mute:#a9b1b8;--line:#2d3338;--feld:#1b1f22;--akzent:#5fb3cf}}
+  body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 system-ui,sans-serif}
+  main{max-width:900px;margin:0 auto;padding:32px max(16px,4vw)}
+  h2{margin:40px 0 8px}
+  .anfrage{display:grid;gap:14px;max-width:640px}
+  .anfrage label{display:grid;gap:4px;font-weight:600;font-size:14px}
+  .anfrage input,.anfrage textarea,.anfrage select{font:inherit;padding:10px 12px;border:1px solid var(--line);border-radius:8px;background:var(--feld);color:var(--ink)}
+  .zwei{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr));gap:14px}
+  .check{display:flex!important;grid-template-columns:none;gap:10px;align-items:flex-start;font-weight:400!important}
+  .hp{position:absolute;left:-9999px}
+  .btn{font:inherit;font-weight:700;padding:12px 22px;border:0;border-radius:8px;background:var(--akzent);color:#fff;cursor:pointer;justify-self:start}
+  .gal{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,220px),1fr));gap:14px}
+  .gal figure{margin:0;border:1px solid var(--line);border-radius:10px;overflow:hidden}
+  .gal img{display:block;width:100%;height:auto;aspect-ratio:4/3;object-fit:cover;background:var(--feld)}
+  .gal figcaption{padding:8px 10px;font-weight:600}
+  .gal figcaption span{display:block;font-weight:400;color:var(--mute);font-size:14px}
+</style>
+</head>
+<body>
+<main>
+
+<!-- ============================== GALERIE ============================== -->
+<section id="galerie">
+  <h2>Was man drucken kann</h2>
+  <p id="gal_text" style="color:var(--mute)">Hier erscheinen Fotos, die du im Programm für die Website freigibst.</p>
+  <div class="gal" id="gal"></div>
+</section>
+<script>
+fetch('galerie/galerie.json',{cache:'no-cache'}).then(r=>r.ok?r.json():[]).then(liste=>{
+  if(!Array.isArray(liste))return;
+  liste=liste.filter(b=>b&&/^\d{1,10}$/.test(String(b.id))).slice(0,30);
+  if(!liste.length)return;
+  const gal=document.getElementById('gal');gal.textContent='';
+  for(const b of liste){
+    const fig=document.createElement('figure'),img=new Image(),cap=document.createElement('figcaption');
+    img.alt=String(b.titel||'Gedrucktes Teil');img.loading='lazy';img.decoding='async';
+    if(b.breite&&b.hoehe){img.width=b.breite;img.height=b.hoehe;}
+    img.src='galerie/'+b.id+'.jpg?v='+encodeURIComponent(String(b.stand||''));
+    cap.textContent=String(b.titel||'');
+    if(b.material){const sp=document.createElement('span');sp.textContent=String(b.material);cap.append(sp);}
+    fig.append(img,cap);gal.append(fig);
+  }
+  document.getElementById('gal_text').textContent='Aus der Werkstatt – echte Aufträge.';
+}).catch(()=>{});
+</script>
+
+<!-- ============================== ANFRAGEFORMULAR ============================== -->
+<section id="kontakt">
+  <h2>Anfrage</h2>
+  <form class="anfrage" action="anfrage.php" method="post" enctype="multipart/form-data">
+    <div class="zwei">
+      <label>Name *<input name="name" required maxlength="100" autocomplete="name"></label>
+      <label>E-Mail *<input name="email" type="email" required maxlength="150" autocomplete="email"></label>
+    </div>
+    <label>Was soll gedruckt werden? *<textarea name="wunsch" required maxlength="4000" rows="4" placeholder="Wofür, ungefähre Größe, Besonderheiten …"></textarea></label>
+    <div class="zwei">
+      <label>Menge<input name="menge" maxlength="50" placeholder="z. B. 2 Stück"></label>
+      <label>Material / Farbe<input name="material" maxlength="100" list="materialien" placeholder="z. B. PETG schwarz – oder: bitte beraten"></label>
+      <datalist id="materialien"><option value="Weiß ich nicht – bitte beraten"><option value="PLA"><option value="PETG"><option value="TPU (flexibel)"><option value="ASA (für draußen)"><option value="ABS"></datalist>
+    </div>
+    <div class="zwei">
+      <!-- Steht in anfrage.php ein ABHOLORT (z. B. 'Musterstadt'), hier „Abholung in Musterstadt“ eintragen -->
+      <label>Abholung oder Versand<select name="lieferung"><option>Noch offen</option><option>Abholung</option><option>Versand</option></select></label>
+      <label>Link zur Datei<input name="link" type="url" maxlength="300" placeholder="z. B. makerworld.com/…" inputmode="url"></label>
+    </div>
+    <label>Druckdatei oder Foto (freiwillig, bis 25 MB)<input name="datei" type="file" accept=".stl,.3mf,.step,.stp,.obj,.zip,.pdf,.jpg,.jpeg,.png"></label>
+    <label class="hp" aria-hidden="true">Bitte leer lassen<input name="website" tabindex="-1" autocomplete="off"></label>
+    <input type="hidden" name="t" value="">
+    <label class="check"><input type="checkbox" name="datenschutz" value="ja" required><span>Ich bin einverstanden, dass meine Angaben zur Bearbeitung der Anfrage gespeichert werden. Mehr dazu in der <a href="datenschutz.html">Datenschutzerklärung</a>.</span></label>
+    <button class="btn" type="submit">Anfrage senden</button>
+  </form>
+  <script>document.querySelector('.anfrage [name=t]').value=Date.now();</script>
+</section>
+
+</main>
+</body>
+</html>

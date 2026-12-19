@@ -26,9 +26,28 @@ echo "Benutzer: $NUTZER   Programm: $PROG   Daten: $DATEN"
 schritt "1/5 Pakete installieren (dauert beim ersten Mal ein paar Minuten)"
 # DV_UNBEAUFSICHTIGT=1: Aufruf durch das Selbst-Update (ohne Bildschirm, ohne Rückfragen)
 UNBEAUFSICHTIGT="${DV_UNBEAUFSICHTIGT:-}"
-apt-get update -qq || echo "Hinweis: Paketliste nicht aktualisiert (kein Internet?) – vorhandene Pakete werden verwendet."
-DEBIAN_FRONTEND=noninteractive apt-get install -y -qq python3 python3-reportlab fonts-liberation sqlite3 avahi-daemon poppler-utils \
-    openssl unattended-upgrades curl unzip >/dev/null
+PAKETE="python3 python3-reportlab fonts-liberation sqlite3 avahi-daemon poppler-utils openssl unattended-upgrades curl unzip"
+APT_LOG="$(mktemp)"
+if ! apt-get update -qq 2>"$APT_LOG"; then
+    if grep -qiE "clearsigned|could not be parsed|Hash Sum mismatch|nicht analysiert" "$APT_LOG"; then
+        # 3.27: beschädigte Paketlisten (z. B. nach Stromausfall oder Umzug) neu laden statt abzubrechen
+        echo "Paketlisten sind beschädigt – werden neu geladen …"
+        find /var/lib/apt/lists -maxdepth 1 -type f ! -name lock -delete 2>/dev/null || true
+        apt-get update -qq || echo "Hinweis: Paketliste nicht aktualisiert (kein Internet?) – vorhandene Pakete werden verwendet."
+    else
+        echo "Hinweis: Paketliste nicht aktualisiert (kein Internet?) – vorhandene Pakete werden verwendet."
+    fi
+fi
+rm -f "$APT_LOG"
+FEHLT=""
+for p in $PAKETE; do dpkg -s "$p" >/dev/null 2>&1 || FEHLT="$FEHLT $p"; done
+if [ -n "$FEHLT" ]; then
+    # shellcheck disable=SC2086
+    DEBIAN_FRONTEND=noninteractive apt-get install -y -qq $FEHLT >/dev/null \
+        || fehler "Pakete konnten nicht installiert werden:$FEHLT (Internetverbindung?)."
+else
+    echo "Alle nötigen Pakete sind schon installiert."
+fi
 # rclone direkt vom Hersteller: die Version aus Raspberry Pi OS (1.60) kann bei OneDrive nicht mehr hochladen
 rclone_aktuell() {
     local v; v=$(rclone version 2>/dev/null | head -1 | sed -nE 's/^rclone v([0-9]+)\.([0-9]+).*/\1 \2/p')
@@ -55,7 +74,7 @@ systemctl stop druckverwaltung 2>/dev/null || true
 mkdir -p "$PROG"
 rm -rf "$PROG/web"
 cp -r "$QUELLE/druckserver/." "$PROG/"
-cp "$QUELLE/sicherung.sh" "$QUELLE/zertifikat-erstellen.sh" "$QUELLE/bildschirm.sh" "$QUELLE/anzeige-start.sh" "$QUELLE/anzeige-einrichten.sh" "$PROG/"
+cp "$QUELLE/sicherung.sh" "$QUELLE/zertifikat-erstellen.sh" "$QUELLE/bildschirm.sh" "$QUELLE/anzeige-start.sh" "$QUELLE/anzeige-einrichten.sh" "$QUELLE/ssd-umzug.sh" "$QUELLE/wiederherstellen.sh" "$QUELLE/passwort-aendern.sh" "$PROG/"
 chmod 755 "$PROG"/*.sh
 mkdir -p "$DATEN"
 bash "$PROG/zertifikat-erstellen.sh" "$DATEN/tls" > /tmp/dv_zertifikat.txt
@@ -206,6 +225,11 @@ systemctl is-active --quiet druckverwaltung || { journalctl -u druckverwaltung -
 if command -v chromium-browser >/dev/null || command -v chromium >/dev/null; then
     schritt "Statusanzeige für den Bildschirm am Pi"
     DEBIAN_FRONTEND=noninteractive apt-get install -y -qq swayidle wlopm >/dev/null 2>&1 || true
+    # 3.41: Hintergrundbeleuchtung des Touch-Displays für die Gruppe video schaltbar (Bildschirm aus, Touch bleibt an)
+    echo 'SUBSYSTEM=="backlight", ACTION=="add", RUN+="/bin/sh -c '"'"'chgrp video /sys%p/bl_power /sys%p/brightness; chmod g+w /sys%p/bl_power /sys%p/brightness'"'"'"' \
+        > /etc/udev/rules.d/99-druckanzeige-licht.rules
+    udevadm control --reload 2>/dev/null; udevadm trigger --subsystem-match=backlight --action=add 2>/dev/null || true
+    usermod -aG video "$NUTZER" 2>/dev/null || true
     ANZ="$HEIM/.config/autostart/druckanzeige.desktop"
     if [ -f "$ANZ" ]; then
         sudo -u "$NUTZER" env HOME="$HEIM" USER="$NUTZER" DRUCKVERWALTUNG_PROG="$PROG" bash "$PROG/anzeige-einrichten.sh" an >/dev/null

@@ -49,7 +49,8 @@ def pruefe_voraussetzungen(e, k):
 
 def erzeuge_xrechnung(db, rid, storno=False) -> tuple:
     """Gibt (Dateiname, XML-Text) zurück."""
-    e = db.einstellungen()
+    e = dict(db.einstellungen())
+    e["email"] = kern.absender_mail(e, "Rechnung")
     r = db.rechnung(rid)
     if not r:
         raise ValueError("Unbekannte Rechnung.")
@@ -77,6 +78,9 @@ def erzeuge_xrechnung(db, rid, storno=False) -> tuple:
     zeilen = []
     for p in pos:
         menge = p["menge"]
+        if p["preis"] < 0:          # 3.42: Nachlass – Preis darf nicht negativ sein (BR-27), daher negative Menge
+            p = dict(p, preis=-p["preis"])
+            menge = -menge
         zeilen.append(f"""
     <ram:IncludedSupplyChainTradeLineItem>
       <ram:AssociatedDocumentLineDocument><ram:LineID>{p['pos']}</ram:LineID></ram:AssociatedDocumentLineDocument>

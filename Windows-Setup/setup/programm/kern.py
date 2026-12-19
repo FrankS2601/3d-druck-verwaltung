@@ -291,15 +291,32 @@ def material_vorschlag(materialien, typ, hexfarbe):
     return ohne_farbe[0]["id"] if len(ohne_farbe) == 1 else None
 
 
+def gcode_lesen(daten: bytes, dateiname="") -> dict:
+    """Druckzeit, Gewicht und Filamente aus einer G-Code-Datei (PrusaSlicer, OrcaSlicer, SuperSlicer, Cura, Bambu Studio)."""
+    if daten[:4] == b"GCDE":
+        raise ValueError("Binärer G-Code (.bgcode) lässt sich nicht lesen. In PrusaSlicer unter Druckereinstellungen → Allgemein "
+                         "„Binärer G-Code“ ausschalten oder die Werte von Hand eintragen.")
+    text = (daten[:300_000] + b"\n" + daten[-500_000:]).decode("utf-8", "replace")
+    g = _gcode_text_auswerten(text)
+    if g.get("sek", 0) <= 0 and g.get("gramm", 0) <= 0:
+        raise ValueError("In dieser G-Code-Datei stehen keine Druckzeit und kein Gewicht (Kommentare fehlen).")
+    name = re.sub(r"\.(gcode|gco|g)$", "", dateiname or "", flags=re.I)
+    return dict(name=name, platten=[dict(nr=1, minuten=round(g.get("sek", 0) / 60), gramm=round(g.get("gramm", 0), 2), teile=1,
+                                          filamente=sorted(g.get("filamente", []), key=lambda f: -f["gramm"]), objekte=[])])
+
+
 def bambu_3mf_lesen(daten: bytes, dateiname="") -> dict:
-    """Liest aus einer gesliceten Bambu-Studio-Datei (.3mf bzw. .gcode.3mf) je Druckplatte Druckzeit, Gewicht und Filamente."""
+    """Liest aus einer gesliceten 3MF-Datei (Bambu Studio / OrcaSlicer, .gcode.3mf) je Druckplatte Druckzeit, Gewicht und
+    Filamente. Eine normale G-Code-Datei (.gcode) geht auch – dann über gcode_lesen()."""
     import io
     import zipfile
     import xml.etree.ElementTree as ET
     try:
         z = zipfile.ZipFile(io.BytesIO(daten))
     except zipfile.BadZipFile:
-        raise ValueError("Das ist keine 3MF-Datei aus Bambu Studio.")
+        if re.search(r"\.(gcode|gco|g|bgcode)$", dateiname or "", re.I) or daten[:4] == b"GCDE" or daten.lstrip()[:1] in (b";", b"G", b"M"):
+            return gcode_lesen(daten, dateiname)
+        raise ValueError("Das ist weder eine geslicte 3MF-Datei (Bambu Studio / OrcaSlicer) noch eine G-Code-Datei.")
     namen = {i.filename.replace("\\", "/").lower(): i for i in z.infolist()}
     info = namen.get("metadata/slice_info.config")
     platten = []
@@ -388,6 +405,11 @@ def _gcode_kopf(z, namen, nr) -> dict:
                     break
                 ende = (ende + block)[-400_000:]
     text = (kopf + b"\n" + ende).decode("utf-8", "replace")
+    return _gcode_text_auswerten(text)
+
+
+def _gcode_text_auswerten(text) -> dict:
+    """Kommentare im G-Code auswerten (Bambu Studio, OrcaSlicer, PrusaSlicer, SuperSlicer, Cura)."""
     def wert(muster):
         m = re.search(muster, text, re.I | re.M)
         return m.group(1).strip() if m else ""
@@ -395,6 +417,8 @@ def _gcode_kopf(z, namen, nr) -> dict:
     zeit = wert(r"total estimated time:\s*([^;\n]+)") or wert(r"estimated printing time[^=:]*[=:]\s*([^;\n]+)") \
         or wert(r"model printing time:\s*([^;\n]+)")
     d["sek"] = _sekunden_aus_text(zeit)
+    if not d["sek"] and wert(r"^;TIME:(\d+)"):              # Cura
+        d["sek"] = float(wert(r"^;TIME:(\d+)"))
     gramm_liste = []
     for muster in (r"^;\s*filament used \[g\]\s*=\s*(.+)$", r"^;\s*total filament weight \[g\]\s*:\s*(.+)$"):
         v = wert(muster)
@@ -406,6 +430,8 @@ def _gcode_kopf(z, namen, nr) -> dict:
                 pass
     typen = [t for t in re.split(r";", wert(r"^;\s*filament_type\s*=\s*(.+)$")) if t] if gramm_liste else []
     farben = [t for t in re.split(r";", wert(r"^;\s*filament_colou?r\s*=\s*(.+)$")) if t] if gramm_liste else []
+    if not gramm_liste and wert(r"^;Filament used:\s*([\d.]+)m"):   # Cura nennt nur Meter: Näherung für 1,75 mm PLA
+        gramm_liste = [float(wert(r"^;Filament used:\s*([\d.]+)m")) * 2.98]
     d["gramm"] = round(sum(gramm_liste), 2)
     if len(gramm_liste) > 1 or typen:
         d["filamente"] = [dict(typ=(typen[i] if i < len(typen) else "").strip(), farbe=(farben[i] if i < len(farben) else "")[:7],
@@ -570,6 +596,7 @@ KATEGORIEN = [
     "Fahrtkosten",
     "Gebühren / Versicherung / Beiträge",
     "Büromaterial",
+    "Rechts- und Steuerberatung",
     "Sonstiges",
 ]
 
@@ -1877,10 +1904,36 @@ $ErrorActionPreference = 'Stop'
 try {
   $d = Get-Content -Raw -Encoding UTF8 -LiteralPath $JsonPfad | ConvertFrom-Json
   $ol = New-Object -ComObject Outlook.Application
-  $m = $ol.CreateItem(0)
+  $konto = $null
+  $von = ([string]$d.von).Trim()
+  if ($von) {
+    # 3.53: IMAP-Konten liefern die Adresse nicht immer in SmtpAddress - auch Benutzername und Anzeigename prüfen
+    foreach ($k in $ol.Session.Accounts) {
+      $adr = @([string]$k.SmtpAddress, [string]$k.UserName, [string]$k.DisplayName) | ForEach-Object { $_.Trim() }
+      if ($adr -icontains $von) { $konto = $k; break }
+    }
+  }
+  $m = $null
+  if ($konto) {
+    # Mail direkt im Entwürfe-Ordner des gewünschten Kontos anlegen - sonst setzt Outlook den Absender beim Anzeigen
+    # gern auf das Standardkonto zurück
+    try { $m = $konto.DeliveryStore.GetDefaultFolder(16).Items.Add(0) } catch { $m = $null }
+  }
+  if (-not $m) { $m = $ol.CreateItem(0) }
+  function Setze-Konto($mail, $kt) {
+    try { [void]$mail.GetType().InvokeMember('SendUsingAccount', [Reflection.BindingFlags]::SetProperty, $null, $mail, @($kt)) }
+    catch { try { $mail.SendUsingAccount = $kt } catch {} }
+  }
+  if ($konto) { Setze-Konto $m $konto }
+  elseif ($von) {
+    $liste = @($ol.Session.Accounts | ForEach-Object { [string]$_.SmtpAddress }) -join ', '
+    [Console]::Out.WriteLine('KONTO_FEHLT')
+    [Console]::Out.WriteLine('KONTEN:' + $liste)
+  }
   $m.To = $d.an
   $m.Subject = $d.betreff
   $m.Display()
+  if ($konto) { Setze-Konto $m $konto }
   $sig = [string]$m.HTMLBody
   $i = $sig.IndexOf('<body')
   if ($i -ge 0) {
@@ -1889,7 +1942,7 @@ try {
   } else {
     $m.HTMLBody = $d.html + $sig
   }
-  foreach ($a in @($d.anhaenge)) { [void]$m.Attachments.Add([string]$a) }
+  foreach ($a in @($d.anhaenge)) { if ($a) { [void]$m.Attachments.Add([string]$a) } }
   exit 0
 } catch {
   [Console]::Error.WriteLine($_.Exception.Message)
@@ -1913,8 +1966,13 @@ def mail_texte(db: DB, rid):
     return (k["email"] or "").strip(), betreff, text
 
 
-def sende_mit_outlook(an, betreff, text, anhang):
-    """Öffnet eine Outlook-Mail mit Anhang (eine Datei oder eine Liste) zur Kontrolle. Gibt (ok, fehlermeldung) zurück."""
+LETZTE_OUTLOOK_KONTEN = ""   # 3.53: Konten, die Outlook kennt (für den Hinweis, wenn der Absender fehlt)
+
+
+def sende_mit_outlook(an, betreff, text, anhang, von=""):
+    """Öffnet eine Outlook-Mail mit Anhang (eine Datei oder eine Liste) zur Kontrolle. Gibt (ok, meldung) zurück.
+    von = gewünschte Absender-Adresse (Outlook-Konto). Fehlt das Konto, wird das Standardkonto genommen und
+    meldung = "KONTO_FEHLT" (bei ok=True)."""
     anhaenge = [str(a) for a in (anhang if isinstance(anhang, (list, tuple)) else [anhang])]
     if not sys.platform.startswith("win"):
         return False, "Outlook-Versand ist nur unter Windows möglich."
@@ -1922,7 +1980,7 @@ def sende_mit_outlook(an, betreff, text, anhang):
     html = "<div style=\"font-family:Arial,sans-serif;font-size:11pt\">" + \
            escape(text).replace("\n", "<br>") + "</div><br>"
     tmp = Path(tempfile.mkdtemp(prefix="dv_"))
-    (tmp / "mail.json").write_text(json.dumps({"an": an, "betreff": betreff, "html": html, "anhaenge": anhaenge},
+    (tmp / "mail.json").write_text(json.dumps({"an": an, "von": von or "", "betreff": betreff, "html": html, "anhaenge": anhaenge},
                                               ensure_ascii=True), encoding="utf-8")
     (tmp / "mail.ps1").write_text(PS_SKRIPT, encoding="utf-8-sig")
     try:
@@ -1931,7 +1989,9 @@ def sende_mit_outlook(an, betreff, text, anhang):
                            capture_output=True, text=True, timeout=120,
                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         if p.returncode == 0:
-            return True, ""
+            global LETZTE_OUTLOOK_KONTEN
+            LETZTE_OUTLOOK_KONTEN = next((z[7:].strip() for z in (p.stdout or "").splitlines() if z.startswith("KONTEN:")), "")
+            return True, "KONTO_FEHLT" if "KONTO_FEHLT" in (p.stdout or "") else ""
         return False, (p.stderr or p.stdout or "Unbekannter Fehler").strip()
     except Exception as ex:
         return False, str(ex)
@@ -1944,6 +2004,11 @@ def mailto_fallback(an, betreff, text, anhang):
     url = f"mailto:{an}?subject={quote(betreff)}&body={quote(text)}"
     import webbrowser
     webbrowser.open(url)
-    if sys.platform.startswith("win"):
+    if anhang and sys.platform.startswith("win"):
         erste = anhang[0] if isinstance(anhang, (list, tuple)) else anhang
         subprocess.Popen(["explorer", "/select,", str(erste)])
+
+
+# 3.22: Versandarten (wie auf dem Server)
+VERSAND_PRAEFIX = "Versand: "
+VERSANDARTEN_STAND = "DHL: Online-Preise ab 01.01.2027 · Hermes: Online, ab 02.03.2026 · DPD: Paketshop, Stand April 2026 · Deutsche Post: Briefporto ab 01.01.2027"

@@ -231,7 +231,7 @@ def _anfrage(url, daten=None, token=None, roh=False, timeout=15, rohdaten=None, 
                                     "das neue Zertifikat zu holen.")
         raise Verbindungsfehler("Der Raspberry Pi ist nicht erreichbar.\n\nIst er eingeschaltet und bist du im "
                                 f"Heimnetz?\n(Adresse: {url.split('/api')[0]})")
-    except (socket.timeout, TimeoutError, ConnectionError) as e:
+    except (socket.timeout, TimeoutError, ConnectionError, OverflowError) as e:     # 3.45: + OverflowError (IPv6)
         _dns.clear()
         raise Verbindungsfehler("Der Raspberry Pi ist nicht erreichbar.\n\nIst er eingeschaltet und bist du im "
                                 f"Heimnetz?\n(Adresse: {url.split('/api')[0]})")
@@ -269,25 +269,51 @@ class RemoteDB:
     def ich(self):
         return self.info if getattr(self, "info", None) else self.pruefen()
 
+    SCHREIBRECHTE = ("kunden", "angebote", "rechnungen", "zahlungen", "mahnungen", "versand", "material", "ausgaben", "briefe")
+    RECHT_ALIAS = {"storno": "stornieren", "zahlung_loeschen": "zahlungen_loeschen", "anonymisieren": "datenschutz",
+                   "auskunft": "datenschutz", "import": "datenverwaltung"}
+
     def kann(self, was):
-        """Rechte je Rolle (nur für die Anzeige – der Server prüft jede Änderung selbst)."""
-        rolle = self.ich()["rolle"]
+        """Rechte (nur für die Anzeige – der Server prüft jede Änderung selbst). Ab 3.23 Einzelrechte vom Server."""
+        i = self.ich()
+        rolle = i["rolle"]
         if rolle == "Inhaber":
             return True
+        rechte = i.get("rechte")
+        if isinstance(rechte, list):
+            if was == "schreiben":
+                return any(r in rechte for r in self.SCHREIBRECHTE)
+            return self.RECHT_ALIAS.get(was, was) in rechte
         if was == "schreiben":
             return rolle == "Mitarbeiter"
         if was in ("protokoll", "doku"):
             return rolle == "Nur ansehen"
-        return False   # einstellungen, storno, benutzer, zahlung_loeschen, anonymisieren, auskunft, import
+        return False
 
     # Weitere Server-Funktionen mit gleichem Namen wie in kern.DB (Angebote, Zahlungen, Mahnungen, Material, Datenschutz)
-    DURCHREICHEN = {"zahlungen", "zahlung_erfassen", "zahlung_loeschen", "stornieren", "mahnungen", "mahnung", "mahnung_erstellen",
+    DURCHREICHEN = {"anfragen", "anfrage", "anfrage_status", "anfrage_zu_angebot", "website_status", "website_abrufen", "auswertung", "auftrag_drucker", "auftrag_verschieben", "warteschlange", "onedrive_sicherungen", "zahlungen", "zahlung_erfassen", "zahlung_loeschen", "stornieren", "mahnungen", "mahnung", "mahnung_erstellen",
                     "mahnung_versendet", "angebote", "angebot", "angebot_positionen", "naechste_angebotsnr", "speichere_angebot",
                     "setze_angebot_status", "loesche_angebot", "angebot_in_rechnung", "materialbuchungen", "materialbuchung",
                     "bestand_korrigieren", "materialkauf", "kunde_loeschbar", "kunde_anonymisieren", "konstanten",
-                    "systemstatus", "mail_texte_beleg", "importieren", "stand",
+                    "systemstatus", "mail_texte_beleg", "mail_absender", "importieren", "stand",
                     "drucker_liste", "drucker_speichern", "drucker_status",
-                    "neu_beginnen", "dhl_daten", "versand_daten", "versand_speichern", "versand_etikett_entfernen"}
+                    "neu_beginnen", "dhl_daten", "versand_daten", "versand_speichern", "versand_etikett_entfernen",
+                    "briefe", "brief", "briefvorlagen", "naechste_briefnr", "kunde_anschrift", "speichere_brief", "loesche_brief",
+                    "brief_versendet", "speichere_briefvorlage", "loesche_briefvorlage", "versandarten", "speichere_versandart",
+                    "loesche_versandart", "rechte_liste", "kontoauszug_einlesen", "kontoauszug_offen", "kontoauszug_buchen",
+                    "euer_daten", "widerruf_arten",
+                    # 3.27
+                    "einkaufsliste", "material_bestellt", "wareneingang", "auftragstafel", "auftrag_stufe", "als_angebot_kopieren",
+                    "auftragsdateien", "auftragsdatei_loeschen", "auftragsdatei_website", "website_fotos", "absage_text", "lagerartikel", "lagerartikel_eins", "lagerbuchungen", "naechste_artnr",
+                    "speichere_lagerartikel", "loesche_lagerartikel", "lager_zugang", "lager_korrektur", "wartung_uebersicht",
+                    "wartung_erledigt", "speichere_wartung", "loesche_wartung", "druckerstunden_setzen",
+                    # 3.28
+                    "fahrten", "fahrt", "fahrtziele", "fahrt_vorschlaege", "fahrt_kunde_info", "fahrtenbuch_daten",
+                    "speichere_fahrt", "loesche_fahrt", "speichere_fahrtziel", "loesche_fahrtziel", "fahrt_vorschlag_ignorieren",
+                    "drucker_licht",
+                    # 3.38
+                    "arbeitszeiten", "auftrag_auswertung", "arbeitszeit_jahr", "ku_pruefung", "arbeitszeit_speichern",
+                    "arbeitszeit_loeschen", "ntfy_test", "sicherung_pruefen"}
 
     def __getattr__(self, name):
         if name in RemoteDB.DURCHREICHEN:
@@ -375,6 +401,27 @@ class RemoteDB:
         return _anfrage(f"{self.server}/api/versand_etikett/{int(rid)}?{q}", token=self.token, rohdaten=pfad.read_bytes(),
                         typ=typ, timeout=120)
 
+    def auftragsdatei_hochladen(self, art, bid, pfad):
+        """3.27: Foto/Druckdatei zu Angebot oder Rechnung ablegen."""
+        import mimetypes
+        import urllib.parse
+        pfad = Path(pfad)
+        if pfad.stat().st_size > 200_000_000:
+            raise ValueError("Die Datei ist größer als 200 MB.")
+        typ = mimetypes.guess_type(pfad.name)[0] or "application/octet-stream"
+        q = urllib.parse.urlencode({"name": pfad.name})
+        return _anfrage(f"{self.server}/api/auftragsdatei/{art}/{int(bid)}?{q}", token=self.token, rohdaten=pfad.read_bytes(),
+                        typ=typ, timeout=600)
+
+    def auftragsdatei_holen(self, fid, name) -> Path:
+        daten = _anfrage(f"{self.server}/api/auftragsdatei/{int(fid)}", token=self.token, roh=True, timeout=600)
+        ziel = kern.daten_ordner() / "Auftragsdateien-Ansicht"
+        ziel.mkdir(parents=True, exist_ok=True)
+        sicher = "".join(c if c.isalnum() or c in "._- " else "_" for c in name)[:100] or f"Datei_{fid}"
+        datei = ziel / f"{int(fid)}_{sicher}"
+        datei.write_bytes(daten)
+        return datei
+
     def beleg_holen(self, aid) -> Path:
         a = self.ausgabe(aid)
         daten = _anfrage(f"{self.server}/api/beleg/{int(aid)}", token=self.token, roh=True, timeout=60)
@@ -392,6 +439,66 @@ class RemoteDB:
         ziel = kern.daten_ordner() / "Umsatzuebersichten"
         ziel.mkdir(parents=True, exist_ok=True)
         datei = ziel / f"Umsatzuebersicht_{int(jahr)}.pdf"
+        try:
+            datei.write_bytes(daten)
+        except PermissionError:
+            raise ValueError(f"{datei.name} ist noch geöffnet. Bitte schließen und erneut versuchen.")
+        return datei
+
+    def euer_pdf(self, jahr) -> Path:
+        daten = _anfrage(f"{self.server}/api/euer/{int(jahr)}.pdf", token=self.token, roh=True, timeout=120)
+        ziel = kern.daten_ordner() / "Umsatzuebersichten"
+        ziel.mkdir(parents=True, exist_ok=True)
+        datei = ziel / f"Anlage_EUER_{int(jahr)}.pdf"
+        try:
+            datei.write_bytes(daten)
+        except PermissionError:
+            raise ValueError(f"{datei.name} ist noch geöffnet. Bitte schließen und erneut versuchen.")
+        return datei
+
+    def drucker_bild(self, nr, art="kamera") -> Path:
+        """3.32: Kamerabild (JPEG) bzw. Vorschaubild des Drucks (PNG) holen und als Datei ablegen."""
+        datei_name = "kamera.jpg" if art == "kamera" else "vorschau.png"
+        daten = _anfrage(f"{self.server}/api/drucker/{int(nr)}/{datei_name}", token=self.token, roh=True, timeout=30)
+        ziel = kern.daten_ordner() / "Druckerbilder"
+        ziel.mkdir(parents=True, exist_ok=True)
+        datei = ziel / f"drucker{int(nr) + 1}_{datei_name}"
+        try:
+            datei.write_bytes(daten)
+        except PermissionError:
+            datei = ziel / f"drucker{int(nr) + 1}_{int(time.time())}_{datei_name}"
+            datei.write_bytes(daten)
+        return datei
+
+    # ---- 3.43: Anfragen von der Website ----
+    def anfrage_datei(self, qid, name) -> Path:
+        daten = _anfrage(f"{self.server}/api/anfragedatei/{int(qid)}", token=self.token, roh=True, timeout=120)
+        ziel = kern.daten_ordner() / "Anfragen"
+        ziel.mkdir(parents=True, exist_ok=True)
+        datei = ziel / f"{int(qid)}_{Path(name).name}"
+        datei.write_bytes(daten)
+        return datei
+
+    def website_konfig(self) -> bytes:
+        return _anfrage(f"{self.server}/api/website-konfig.php", token=self.token, roh=True, timeout=30)
+
+    def steuerberater_zip(self, jahr) -> Path:
+        """3.38: Paket für die Steuerberatung (DATEV, Liste, EÜR, Fahrtenbuch, Rechnungen, Belege)."""
+        daten = _anfrage(f"{self.server}/api/steuerberater/{int(jahr)}.zip", token=self.token, roh=True, timeout=300)
+        ziel = kern.daten_ordner() / "Umsatzuebersichten"
+        ziel.mkdir(parents=True, exist_ok=True)
+        datei = ziel / f"Steuerberater_{int(jahr)}.zip"
+        try:
+            datei.write_bytes(daten)
+        except PermissionError:
+            raise ValueError(f"{datei.name} ist noch geöffnet. Bitte schließen und erneut versuchen.")
+        return datei
+
+    def fahrtenbuch_pdf(self, jahr) -> Path:
+        daten = _anfrage(f"{self.server}/api/fahrtenbuch/{int(jahr)}.pdf", token=self.token, roh=True, timeout=120)
+        ziel = kern.daten_ordner() / "Umsatzuebersichten"
+        ziel.mkdir(parents=True, exist_ok=True)
+        datei = ziel / f"Fahrtenbuch_{int(jahr)}.pdf"
         try:
             datei.write_bytes(daten)
         except PermissionError:
@@ -422,10 +529,15 @@ class RemoteDB:
         """Rechnung, Angebot, Stornorechnung oder Mahnung als PDF holen (bei verschickten Belegen die archivierte Fassung)
         und im lokalen Ordner (Jahr/Monat) ablegen. art: rechnung | angebot | storno | mahnung"""
         daten, kopf = _anfrage(f"{self.server}/api/dokument/{art}/{int(bid)}", token=self.token, roh="kopf", timeout=90)
-        if art == "versand":
-            ziel = kern.daten_ordner() / "Dokumente" / "Versand" / self._dateiname(kopf, f"Versand_{bid}.pdf")
+        if art in ("versand", "umschlag"):
+            ziel = kern.daten_ordner() / "Dokumente" / "Versand" / self._dateiname(kopf, f"{art.capitalize()}_{bid}.pdf")
             return self._speichern(ziel, daten)
-        if art == "angebot":
+        if art == "quittung":     # 3.54
+            ziel = kern.daten_ordner() / "Dokumente" / "Quittungen" / self._dateiname(kopf, f"Quittung_{bid}.pdf")
+            return self._speichern(ziel, daten)
+        if art == "brief":
+            datum = self.brief(bid)["datum"]
+        elif art == "angebot":
             datum = self.angebot(bid)["datum"]
         elif art == "mahnung":
             datum = self.mahnung(bid)["datum"]
@@ -454,6 +566,21 @@ class RemoteDB:
         import base64
         daten = Path(pfad).read_bytes()
         return _anfrage(f"{self.server}/api/update_hochladen", token=self.token, rohdaten=daten, typ="application/zip",
+                        extra={"X-Passwort": base64.b64encode(passwort.encode("utf-8")).decode("ascii")}, timeout=300)
+
+    # ---- 3.39: Sicherung einspielen ----
+    def wh_vorbereiten(self, quelle, datei="", pfad=None) -> dict:
+        import urllib.parse as up
+        daten = Path(pfad).read_bytes() if pfad else b""
+        q = up.urlencode({"schritt": "vorbereiten", "quelle": quelle, "datei": datei or (Path(pfad).name if pfad else "")})
+        return _anfrage(f"{self.server}/api/wiederherstellen?{q}", token=self.token, rohdaten=daten,
+                        typ="application/octet-stream", timeout=900)
+
+    def wh_einspielen(self, wid, passwort, dateien=True) -> dict:
+        import base64
+        import urllib.parse as up
+        q = up.urlencode({"schritt": "einspielen", "id": wid, "dateien": "1" if dateien else "0"})
+        return _anfrage(f"{self.server}/api/wiederherstellen?{q}", token=self.token, rohdaten=b"", typ="application/octet-stream",
                         extra={"X-Passwort": base64.b64encode(passwort.encode("utf-8")).decode("ascii")}, timeout=300)
 
     def update_status(self) -> dict:
